@@ -13,7 +13,7 @@ try {
     Expand-Archive -LiteralPath $zip -DestinationPath $work
     $exe = Join-Path $work 'VideoTunnel.exe'
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    & $compiler /nologo /target:winexe /platform:x64 /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Microsoft.CSharp.dll /reference:System.Security.dll "/out:$exe" (Join-Path $PSScriptRoot 'VideoTunnel.cs')
+    & $compiler /nologo /target:winexe /platform:x64 /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Management.dll /reference:System.Security.dll "/out:$exe" (Join-Path $PSScriptRoot 'VideoTunnel.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Kompilace aplikace selhala.' }
     foreach ($name in 'VideoTunnel.exe','ffmpeg-over-ip-server.exe','ffmpeg.exe','ffprobe.exe','LICENSE','LICENSE.ffmpeg') {
         Copy-Item -LiteralPath (Join-Path $work $name) -Destination (Join-Path $Destination $name) -Force

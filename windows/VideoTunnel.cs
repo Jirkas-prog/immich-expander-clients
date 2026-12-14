@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Management;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -22,16 +23,17 @@ namespace VideoTunnel {
         }
         public static List<Lan> Connected() {
             var result=new List<Lan>();
-            dynamic manager=Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("DCB00C01-570F-4A9B-8D69-199FDBA5723B")));
             var adapters=NetworkInterface.GetAllNetworkInterfaces();
-            foreach(dynamic network in manager.GetNetworks(1)) {
-                foreach(dynamic conn in network.GetNetworkConnections()) {
-                    Guid adapterId=(Guid)conn.GetAdapterId();
-                    var nic=adapters.FirstOrDefault(n=>String.Equals(n.Id.Trim('{','}'),adapterId.ToString(),StringComparison.OrdinalIgnoreCase));
-                    if(nic==null || nic.OperationalStatus!=OperationalStatus.Up) continue;
-                    foreach(var addr in nic.GetIPProperties().UnicastAddresses.Where(a=>Private(a.Address))) {
-                        result.Add(new Lan {Id=((Guid)network.GetNetworkId()).ToString(), Name=network.GetName(), Address=addr.Address.ToString()});
-                    }
+            using(var query=new ManagementObjectSearcher(@"root\StandardCimv2","SELECT InstanceID, Name, InterfaceIndex FROM MSFT_NetConnectionProfile"))
+            using(var profiles=query.Get()) foreach(ManagementObject profile in profiles) using(profile) {
+                int index=Convert.ToInt32(profile["InterfaceIndex"]);
+                var nic=adapters.FirstOrDefault(n=>n.OperationalStatus==OperationalStatus.Up && n.Supports(NetworkInterfaceComponent.IPv4)
+                    && n.GetIPProperties().GetIPv4Properties().Index==index);
+                if(nic==null) continue;
+                string id=Convert.ToString(profile["InstanceID"]);
+                if(String.IsNullOrWhiteSpace(id))continue;
+                foreach(var addr in nic.GetIPProperties().UnicastAddresses.Where(a=>Private(a.Address))) {
+                    result.Add(new Lan {Id=id, Name=Convert.ToString(profile["Name"]), Address=addr.Address.ToString()});
                 }
             }
             return result;
@@ -123,6 +125,7 @@ namespace VideoTunnel {
                 bool live=bound!=null && child!=null && !child.HasExited && Listening(bound,Port);
                 copy.Enabled=live;
                 status.Text=live ? "Připraveno pro Home Assistant   ·   "+bound+":"+Port : !enabled.Checked ? "Kódování vypnuto" :
+                    current.Count==0 ? "Čeká na síť s privátní adresou IPv4" :
                     lan==null ? "Čeká na výběr nebo připojení domácí sítě" : "Čeká na spuštění kodéru";
             } catch(Exception error) { rebuilding=false;StopEncoder();copy.Enabled=false;status.Text=error.GetBaseException().Message;}
         }
