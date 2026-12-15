@@ -51,6 +51,8 @@ def settings():
     lan(cfg["assistant"])
     if cfg["codec"] not in CODECS or not 1024 <= cfg["port"] <= 65535:
         raise ValueError("Invalid encoder settings")
+    if type(cfg.get("max_jobs",8)) is not int or not 1 <= cfg.get("max_jobs",8) <= 8:
+        raise ValueError("max_jobs must be an integer from 1 to 8")
     return cfg
 
 
@@ -87,6 +89,7 @@ class Worker:
         self.secret = secret
         self.streams = self.jobs = self.connections = 0
         self.up = False
+        self.remote_limit = 1
         self.remote_pause = (STATE / "remote-paused").exists()
         self.last_seen = self.last_activity = 0.
         self.activity = {}
@@ -95,7 +98,8 @@ class Worker:
         self.backend = RUN / "encoder.sock"
 
     def accepting(self):
-        return self.up and not self.streams and not self.remote_pause and not (STATE / "paused").exists()
+        return (self.up and self.streams < min(self.remote_limit,self.cfg.get("max_jobs",8))
+                and not self.remote_pause and not (STATE / "paused").exists())
 
     def sign(self, *parts):
         return hmac.digest(self.secret, b"".join(parts), "sha256")
@@ -123,6 +127,9 @@ class Worker:
             return
         view = json.loads(body)
         if view.get("protocol") == 2 and type(view.get("drain")) is bool:
+            limit = view.get("maxJobs",1)
+            if type(limit) is int and 1 <= limit <= 8:
+                self.remote_limit = limit
             pause = view["drain"]
             if pause != self.remote_pause:
                 marker = STATE / "remote-paused"
@@ -191,7 +198,7 @@ class Worker:
                     target.close()
             if admitted:
                 self.streams -= 1
-                self.jobs = 0
+                self.jobs = min(self.jobs,self.streams)
             if counted:
                 self.connections -= 1
 
@@ -208,16 +215,17 @@ class Worker:
             value = dict(timestamp=time.time(), connected=now-self.last_seen<18 and self.last_seen>0,
                          ready=self.accepting(), jobs=self.jobs, streams=self.streams, rx=self.rates[0],
                          tx=self.rates[1], paused=(STATE/"paused").exists(), remote_paused=self.remote_pause,
-                         codec=self.cfg["codec"], activity=self.activity if now-self.last_activity<18 else {})
+                         codec=self.cfg["codec"], max_jobs=min(self.remote_limit,self.cfg.get("max_jobs",8)),
+                         activity=self.activity if now-self.last_activity<18 else {})
             replace(RUN / "status.json", json.dumps(value).encode())
             await asyncio.sleep(1)
 
     async def logs(self, process):
         while line := await process.stderr.readline():
             if b"running ffmpeg [" in line and CODECS[self.cfg["codec"]].encode() in line:
-                self.jobs = min(self.streams, 1)
+                self.jobs = min(self.streams, self.jobs + 1)
             elif b"process exited with code " in line:
-                self.jobs = 0
+                self.jobs = max(0, self.jobs - 1)
 
     async def serve(self):
         probe(self.cfg["codec"])
@@ -301,7 +309,7 @@ def main():
             print(json.dumps(value))
             return
         print(f"Encoder {value['codec']} | Home Assistant {'connected' if value['connected'] else 'offline'}")
-        print(f"Ready {value['ready']} | jobs {value['jobs']} | transfers {value['streams']} | "
+        print(f"Ready {value['ready']} | jobs {value['jobs']} / {value.get('max_jobs',1)} | transfers {value['streams']} | "
               f"local pause {value['paused']} | remote pause {value['remote_paused']}")
         print(f"Receive {value['rx']/1024:.1f} KiB/s | send {value['tx']/1024:.1f} KiB/s")
         activity = value["activity"]

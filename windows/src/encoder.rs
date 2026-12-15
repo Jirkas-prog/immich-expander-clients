@@ -129,6 +129,7 @@ impl Drop for Backend {
 }
 
 struct Gate {
+    max_jobs: usize,
     stopped: bool,
     local_drain: bool,
     remote_drain: bool,
@@ -141,7 +142,7 @@ impl Gate {
             && !self.local_drain
             && !self.remote_drain
             && self.backend.is_some()
-            && self.streams.len() < 8
+            && self.streams.len() < self.max_jobs
     }
 }
 pub struct Endpoint {
@@ -155,6 +156,7 @@ impl Endpoint {
         let public = TcpListener::bind((route.address, route.port))?;
         public.set_nonblocking(true)?;
         let gate = Arc::new(Mutex::new(Gate {
+            max_jobs: 1,
             stopped: false,
             local_drain: false,
             remote_drain: false,
@@ -202,8 +204,9 @@ impl Endpoint {
     pub fn accepts_job(&self) -> bool {
         self.gate.lock().unwrap().accepts_job()
     }
-    pub fn local_drain(&self, value: bool) -> (bool, bool, usize) {
+    pub fn local_policy(&self, value: bool, max_jobs: usize) -> (bool, bool, usize) {
         let mut g = self.gate.lock().unwrap();
+        g.max_jobs = max_jobs;
         g.local_drain = value;
         (g.local_drain, g.remote_drain, g.streams.len())
     }
@@ -450,7 +453,7 @@ mod tests {
         loop {
             let sample = endpoint.meter.sample();
             if !observed_job && sample.jobs == 1 {
-                let (_, _, streams) = endpoint.local_drain(true);
+                let (_, _, streams) = endpoint.local_policy(true, 1);
                 assert!(streams > 0);
                 assert!(!endpoint.accepts_job());
                 let mut refused = TcpStream::connect((local, port)).unwrap();

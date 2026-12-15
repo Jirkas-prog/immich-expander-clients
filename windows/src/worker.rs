@@ -122,7 +122,7 @@ fn run(
                         }
                     }
                     if let Some(ep) = endpoint.as_mut() {
-                        status.admission = Some(ep.local_drain(cfg.drain));
+                        status.admission = Some(ep.local_policy(cfg.drain, cfg.max_jobs));
                         if route.is_none() {
                             ep.set_backend(None);
                             backend = None;

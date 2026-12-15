@@ -10,6 +10,8 @@ const ENTRY: &str = "Immich Expander";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Settings {
+    #[serde(default = "default_limit")]
+    pub max_jobs: usize,
     pub enabled: bool,
     #[serde(default)]
     pub drain: bool,
@@ -20,9 +22,13 @@ pub struct Settings {
     pub port: u16,
     pub language: String,
 }
+fn default_limit() -> usize {
+    8
+}
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            max_jobs: default_limit(),
             enabled: true,
             drain: false,
             home_only: true,
@@ -44,7 +50,8 @@ pub fn mac(value: &str) -> Option<String> {
 }
 impl Settings {
     pub fn valid(&self) -> bool {
-        self.port >= 1024
+        (1..=8).contains(&self.max_jobs)
+            && self.port >= 1024
             && (self.gateway.is_empty() || mac(&self.gateway).is_some())
             && (self.peer.is_empty() || self.peer.parse::<Ipv4Addr>().is_ok_and(is_tail))
             && matches!(self.language.as_str(), "" | "en" | "cs")

@@ -72,6 +72,10 @@ def install():
     subprocess.run(["install","-m","0755",SOURCE/"expander.py",cli], check=True)
     subprocess.run(["install","-m","0644",SOURCE/"immich-expander.service",unit], check=True)
     config = dict(listen=args.listen, assistant=args.assistant, port=args.port, codec=args.codec)
+    if CONFIG.is_file():
+        previous = json.loads(CONFIG.read_text())
+        if "max_jobs" in previous:
+            config["max_jobs"] = previous["max_jobs"]
     replace(CONFIG, json.dumps(config).encode())
     CONFIG.chmod(0o644)
     subprocess.run(["systemctl","daemon-reload"], check=True)

@@ -2,7 +2,7 @@
 
 With add-on 0.10.0 or later, run `sudo immich-expander skip` to skip this computer's current conversion. To select a specific transfer, copy its ID from `status` and use `sudo immich-expander skip --id ID`.
 
-Terminal encoder for the Immich Expander Home Assistant app (0.9.0+). One H.264 conversion runs at a time. Linux offers VA-API on `/dev/dri/renderD128` or software encoding with libx264. The service tests the selected encoder on real frames before taking jobs.
+Terminal encoder for the Immich Expander Home Assistant app (0.9.0+). Expander 0.12+ sets a limit of 1–8 simultaneous videos through authenticated pairing. Older add-ons use one slot. To set a lower ceiling on the computer, add `"max_jobs": 2` to `/etc/immich-expander.json` and restart the encoder service when idle. Linux offers VA-API on `/dev/dri/renderD128` or software encoding with libx264. The service tests the selected encoder on real frames before taking jobs.
 
 On a systemd host with Python 3.10+ and a working VA-API driver, run the installer from this directory. The first address belongs to the Linux computer, the second to Home Assistant. Reserve the computer's address on the router so its pairing continues to work.
 

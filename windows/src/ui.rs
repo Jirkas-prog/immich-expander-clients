@@ -434,6 +434,24 @@ impl Desktop {
                 ACC,
             );
             ui.add_space(4.);
+            ui.horizontal(|ui| {
+                ui.label(tr(
+                    cs,
+                    (
+                        "Maximum simultaneous videos on this PC",
+                        "Maximum současných videí na tomto PC",
+                    ),
+                ));
+                let mut count = self.cfg.max_jobs;
+                if ui
+                    .add(egui::DragValue::new(&mut count).range(1..=8))
+                    .changed()
+                {
+                    let mut cfg = self.cfg.clone();
+                    cfg.max_jobs = count;
+                    self.save(cfg);
+                }
+            });
             if action(
                 ui,
                 tr(

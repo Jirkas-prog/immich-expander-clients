@@ -1,6 +1,6 @@
 # Immich Expander for Windows
 
-A Rust desktop client for a Windows 10/11 x64 computer with an NVIDIA GPU. It runs in the notification area and accepts Immich video encoding jobs according to your network preferences. Immich controls resolution, bitrate and job concurrency. Home Assistant controls the order of paired computers and the local fallback.
+A Rust desktop client for a Windows 10/11 x64 computer with an NVIDIA GPU. It runs in the notification area and accepts Immich video encoding jobs according to your network preferences. Immich controls resolution and bitrate. Home Assistant assigns videos by available capacity and priority. The Encoder page can set a lower local limit without interrupting existing transfers.
 
 ## Install
 
