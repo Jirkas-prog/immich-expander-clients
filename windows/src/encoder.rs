@@ -406,6 +406,8 @@ mod tests {
                 "error",
                 "-f",
                 "lavfi",
+                "-progress",
+                "pipe:1",
                 "-re",
                 "-i",
                 "color=size=320x180:rate=5",
@@ -418,6 +420,7 @@ mod tests {
                 "-",
             ])
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .spawn()
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -440,6 +443,22 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(100));
         }
+        let mut output = String::new();
+        client
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut output)
+            .unwrap();
+        assert!(
+            output
+                .lines()
+                .filter_map(|line| line.strip_prefix("out_time_us="))
+                .filter_map(|val| val.parse::<i64>().ok())
+                .any(|us| us > 0),
+            "No encoded timestamp came back through the tunnel: {output}"
+        );
+        assert!(output.contains("progress=end"));
         assert!(observed_job, "No active conversion was reported");
         assert!(observed_rx && observed_tx, "Missing traffic measurements");
         drop(server);

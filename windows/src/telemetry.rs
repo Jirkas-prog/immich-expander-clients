@@ -18,16 +18,37 @@ pub const MAGIC: &[u8; 4] = b"IXS1";
 const REQUEST: &[u8] = b"expander/monitor/request/v1";
 const RESPONSE: &[u8] = b"expander/monitor/response/v1";
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Video {
+    pub name: String,
+    pub duration: Option<f64>,
+    pub position: f64,
+}
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Average {
+    pub minutes: u32,
+    pub per_min: f64,
+    pub realtime: f64,
+}
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Activity {
+    pub videos: Vec<Video>,
+    pub averages: Vec<Average>,
+    pub coverage: u64,
+}
+
+#[derive(Debug, Default, Clone)]
 pub struct Sample {
     pub connected: bool,
     pub jobs: usize,
+    pub activity: Option<Activity>,
     pub rx: u64,
     pub tx: u64,
 }
 struct State {
     sessions: HashMap<u16, bool>,
     last_contact: Option<Instant>,
+    activity: Option<(Instant, Activity)>,
     at: Instant,
     previous: [u64; 2],
     rates: [u64; 2],
@@ -43,6 +64,7 @@ impl Default for Meter {
             state: Mutex::new(State {
                 sessions: HashMap::new(),
                 last_contact: None,
+                activity: None,
                 at: Instant::now(),
                 previous: [0; 2],
                 rates: [0; 2],
@@ -103,6 +125,11 @@ impl Meter {
             connected: s
                 .last_contact
                 .is_some_and(|t| now.duration_since(t) < Duration::from_secs(18)),
+            activity: s
+                .activity
+                .as_ref()
+                .filter(|(at, _)| now.duration_since(*at) < Duration::from_secs(18))
+                .map(|(_, data)| data.clone()),
             jobs: s.sessions.values().filter(|v| **v).count(),
             rx: s.rates[0],
             tx: s.rates[1],
@@ -151,7 +178,37 @@ impl Meter {
         auth.update(&nonce);
         auth.update(&payload);
         payload.extend(auth.finalize().into_bytes());
-        socket.write_all(&payload)
+        socket.write_all(&payload)?;
+        // Older add-ons close the socket immediately after the authenticated reading.
+        let mut verifier = [0; 32];
+        if socket.read_exact(&mut verifier).is_err() {
+            return Ok(());
+        }
+        let mut confirmation = Hmac::<Sha256>::new_from_slice(key).expect("HMAC key");
+        confirmation.update(b"expander/activity/accept");
+        confirmation.update(&nonce);
+        confirmation.update(&verifier);
+        socket.write_all(&confirmation.finalize().into_bytes())?;
+        let mut length = [0; 4];
+        socket.read_exact(&mut length)?;
+        let count = u32::from_be_bytes(length) as usize;
+        if count > 32768 {
+            return Err(io::Error::other("Activity update too large"));
+        }
+        let mut body = vec![0; count];
+        socket.read_exact(&mut body)?;
+        let mut signature = [0; 32];
+        socket.read_exact(&mut signature)?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC key");
+        mac.update(b"expander/activity/v1");
+        mac.update(&nonce);
+        mac.update(&verifier);
+        mac.update(&body);
+        mac.verify_slice(&signature)
+            .map_err(|_| io::Error::other("Invalid activity signature"))?;
+        let activity: Activity = serde_json::from_slice(&body)?;
+        self.state.lock().unwrap().activity = Some((Instant::now(), activity));
+        Ok(())
     }
 }
 pub struct Counted<'a> {
@@ -172,6 +229,37 @@ impl Write for Counted<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires Python and the companion add-on sources"]
+    fn receive_activity_from_paired_addon() {
+        use std::{net::TcpListener, process::Command, thread};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let meter = Meter::default();
+        let addr = listener.local_addr().unwrap().to_string();
+        thread::scope(|scope| {
+            let handler = scope.spawn(|| {
+                let (s, _) = listener.accept().unwrap();
+                meter.respond(&s, b"ephemeral-test", true).unwrap();
+            });
+            let code = r#"import sys, monitor
+summary={"videos":[{"id":"test","name":"video-test.mp4","position":24,"duration":60}],"coverage":60,"averages":[{"minutes":1,"per_min":2,"realtime":1.5}]}
+assert monitor.poll({"address":sys.argv[1],"secret":"ephemeral-test"},summary)["ready"]
+"#;
+            let status = Command::new("python")
+                .args(["-c", code, &addr])
+                .current_dir(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../video_tunnel"),
+                )
+                .status()
+                .unwrap();
+            assert!(status.success());
+            handler.join().unwrap();
+        });
+        let reading = meter.sample().activity.unwrap();
+        assert_eq!(reading.videos[0].position, 24.);
+        assert_eq!(reading.videos[0].duration, Some(60.));
+        assert_eq!(reading.averages[0].realtime, 1.5);
+    }
     #[test]
     fn count_only_conversions_from_live_streams() {
         let m = Meter::default();

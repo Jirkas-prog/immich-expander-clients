@@ -1,3 +1,4 @@
+use crate::telemetry::Activity;
 use crate::{
     encoder::test_gpu,
     instance::{Instance, Signal},
@@ -430,6 +431,7 @@ impl Desktop {
                 self.toggle();
             }
         });
+        card(ui, |ui| video_activity(ui, cs, s.traffic.activity.as_ref()));
         card(ui, |ui| {
             ui.label(RichText::new("NVIDIA NVENC").strong().size(19.));
             ui.colored_label(DIM,tr(cs,("Encode five test frames on the GPU. Resolution and bitrate for library videos are set in Immich.","Test zakóduje na GPU pět snímků. Rozlišení a datový tok videí z galerie nastavuješ v Immichu.")));
@@ -864,6 +866,120 @@ fn row(ui: &mut Ui, label: &str, value: &str) {
         );
         ui.label(RichText::new(value).strong());
     });
+}
+fn video_time(value: f64) -> String {
+    let seconds = value as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+fn video_activity(ui: &mut Ui, cs: bool, activity: Option<&Activity>) {
+    ui.label(
+        RichText::new(tr(cs, ("Video progress", "Průběh převodu")))
+            .strong()
+            .size(19.),
+    );
+    let Some(a) = activity else {
+        ui.colored_label(
+            DIM,
+            tr(
+                cs,
+                (
+                    "Waiting for a reading from Home Assistant.",
+                    "Čeká na údaje z Home Assistantu.",
+                ),
+            ),
+        );
+        return;
+    };
+    if a.videos.is_empty() {
+        ui.colored_label(
+            DIM,
+            tr(
+                cs,
+                (
+                    "No video currently reporting progress.",
+                    "Právě žádné video nehlásí průběh.",
+                ),
+            ),
+        );
+    }
+    for video in &a.videos {
+        ui.label(RichText::new(&video.name).strong());
+        if let Some(total) = video.duration.filter(|x| *x > 0.) {
+            let ratio = (video.position / total).clamp(0., 1.);
+            ui.add(
+                egui::ProgressBar::new(ratio as f32)
+                    .fill(GOOD)
+                    .text(format!(
+                        "{:.0} %   ·   {} / {}",
+                        (ratio * 100.).floor(),
+                        video_time(video.position),
+                        video_time(total)
+                    )),
+            );
+        } else {
+            ui.label(format!(
+                "{} · {}",
+                video_time(video.position),
+                tr(cs, ("Duration unknown", "Délka neznámá"))
+            ));
+        }
+    }
+    ui.separator();
+    ui.label(
+        RichText::new(tr(
+            cs,
+            ("Processing averages", "Průměrná rychlost zpracování"),
+        ))
+        .strong(),
+    );
+    egui::Grid::new("video-speed-windows")
+        .spacing([18., 5.])
+        .show(ui, |ui| {
+            for title in [
+                tr(cs, ("Window", "Období")),
+                tr(cs, ("Videos/min", "Videa/min")),
+                tr(cs, ("Realtime speed", "Rychlost vůči přehrávání")),
+            ] {
+                ui.colored_label(DIM, title);
+            }
+            ui.end_row();
+            for m in [1, 5, 10, 30, 60] {
+                ui.label(format!("{m} min"));
+                let avg = a.averages.iter().find(|r| r.minutes == m);
+                let number = |v: f64| {
+                    let n = format!("{v:.2}");
+                    if cs {
+                        n.replace('.', ",")
+                    } else {
+                        n
+                    }
+                };
+                ui.label(avg.map_or_else(|| "—".into(), |r| number(r.per_min)));
+                ui.label(avg.map_or_else(|| "—".into(), |r| format!("{}×", number(r.realtime))));
+                ui.end_row();
+            }
+        });
+    if a.averages.is_empty() {
+        ui.colored_label(
+            DIM,
+            tr(
+                cs,
+                (
+                    "History starts with the first remote conversion.",
+                    "Historie začíná prvním vzdáleným převodem.",
+                ),
+            ),
+        );
+    } else if a.coverage < 3600 {
+        ui.colored_label(
+            DIM,
+            format!(
+                "{} {}",
+                tr(cs, ("Available history", "Dostupná historie")),
+                video_time(a.coverage as f64)
+            ),
+        );
+    }
 }
 fn action(ui: &mut Ui, label: &str) -> bool {
     ui.add(
