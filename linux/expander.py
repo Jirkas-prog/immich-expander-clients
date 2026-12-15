@@ -307,10 +307,14 @@ def main():
         activity = value["activity"]
         for v in activity.get("videos", []):
             print(f"{v.get('id','')}  {ascii(v['name'])}  elapsed {clock(v.get('elapsed'))}  remaining ~{clock(v.get('eta'))}")
+            if v.get("source_path"):
+                print("  Original:", ascii(v["source_path"]))
         for a in activity.get("averages", []):
             print(f"{a['minutes']} min: {a['per_min']:.2f} videos/min, {a['realtime']:.2f}x realtime")
         for entry in activity.get("history", [])[:5]:
             print(f"{entry['result']}  {ascii(entry['name'])}  {clock(entry['elapsed'])}")
+            if entry.get("source_path"):
+                print("  Original:", ascii(entry["source_path"]))
 
 
 if __name__ == "__main__":

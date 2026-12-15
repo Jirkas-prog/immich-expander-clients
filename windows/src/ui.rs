@@ -902,6 +902,37 @@ fn video_time(value: f64) -> String {
     let seconds = value as u64;
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
+fn original_path(ui: &mut Ui, cs: bool, path: &crate::telemetry::OriginalPath) {
+    let (label, value) = match (&path.windows_path, &path.source_path) {
+        (Some(win), _) => (tr(cs, ("Original in Windows", "Originál ve Windows")), win),
+        (_, Some(server)) => (tr(cs, ("Original in Immich", "Originál v Immichu")), server),
+        _ => {
+            ui.weak(tr(
+                cs,
+                (
+                    "Original path unavailable",
+                    "Cesta k originálu není dostupná",
+                ),
+            ));
+            return;
+        }
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.weak(label);
+        if ui
+            .small_button(tr(cs, ("Copy path", "Kopírovat cestu")))
+            .clicked()
+        {
+            ui.ctx().copy_text(value.clone());
+        }
+    });
+    ui.add(
+        egui::Label::new(RichText::new(value).monospace())
+            .wrap()
+            .selectable(true),
+    );
+}
+
 fn video_activity(
     ui: &mut Ui,
     cs: bool,
@@ -955,6 +986,7 @@ fn video_activity(
                 }
             }
         });
+        original_path(ui, cs, &video.original);
         if let Some(total) = video.duration.filter(|x| *x > 0.) {
             let ratio = (video.position / total).clamp(0., 1.);
             ui.add(
@@ -1061,6 +1093,7 @@ fn video_activity(
                 .as_secs_f64();
             for row in &a.history {
                 ui.label(RichText::new(&row.name).strong());
+                original_path(ui, cs, &row.original);
                 let age = ((now - row.ended).max(0.) / 60.) as u64;
                 ui.label(format!(
                     "{} · {} · {} · {}",

@@ -20,6 +20,8 @@ const RESPONSE: &[u8] = b"expander/monitor/response/v1";
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Video {
+    #[serde(flatten)]
+    pub original: OriginalPath,
     #[serde(default)]
     pub id: String,
     #[serde(default, rename = "canSkip")]
@@ -39,6 +41,8 @@ pub struct Attempt {
 }
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Conversion {
+    #[serde(flatten)]
+    pub original: OriginalPath,
     pub name: String,
     pub engine: String,
     pub ended: f64,
@@ -47,6 +51,11 @@ pub struct Conversion {
     pub output_bytes: Option<u64>,
     pub result: String,
     pub attempts: Vec<Attempt>,
+}
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct OriginalPath {
+    pub source_path: Option<String>,
+    pub windows_path: Option<String>,
 }
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Average {
@@ -349,6 +358,7 @@ mod tests {
             });
             let code = r#"import sys, monitor
 summary={"protocol":2,"skipProtocol":1,"drain":True,"videos":[{"id":"1234567890abcdef1234567890abcdef","canSkip":True,"name":"video-test.mp4","position":24,"duration":60}],"coverage":60,"averages":[{"minutes":1,"per_min":2,"realtime":1.5}]}
+summary["videos"][0].update(source_path="/media/sample/clip.mp4",windows_path=r"M:\sample\clip.mp4")
 r=monitor.poll({"address":sys.argv[1],"secret":"ephemeral-test"},summary)
 assert r["remoteDrain"] and r["streams"]==1
 r=monitor.poll({"address":sys.argv[1],"secret":"ephemeral-test"},summary)
@@ -367,6 +377,10 @@ assert r["skipJob"] == summary["videos"][0]["id"]
         let reading = meter.sample().activity.unwrap();
         assert_eq!(reading.videos[0].position, 24.);
         assert_eq!(reading.videos[0].duration, Some(60.));
+        assert_eq!(
+            reading.videos[0].original.windows_path.as_deref(),
+            Some(r"M:\sample\clip.mp4")
+        );
         assert_eq!(reading.averages[0].realtime, 1.5);
     }
     #[test]
