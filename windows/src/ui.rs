@@ -302,8 +302,8 @@ impl Desktop {
             self.cs(),
             if s.error.is_some() {
                 ("Encoder needs attention", "Kodér vyžaduje kontrolu")
-            } else if s.ready && s.clients > 0 {
-                ("Connected to Home Assistant", "Spojeno s Home Assistantem")
+            } else if s.traffic.jobs > 0 {
+                ("Encoding video", "Probíhá kódování")
             } else if s.ready {
                 ("Ready to encode", "Připraven ke kódování")
             } else {
@@ -332,7 +332,7 @@ impl Desktop {
         );
         card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(if s.ready { GOOD } else { ACC }, "●");
+                metric_icon(ui, MetricIcon::Encoder, if s.ready { GOOD } else { ACC });
                 ui.label(RichText::new(self.status_text(s)).strong().size(20.));
             });
             if let Some(error) = &s.error {
@@ -365,10 +365,55 @@ impl Desktop {
                 &s.address
                     .map_or("—".into(), |a| format!("{}:{}", a, self.cfg.port)),
             );
-            row(
+            ui.separator();
+            metric(
                 ui,
-                tr(cs, ("Active connections", "Aktivní spojení")),
-                &s.clients.to_string(),
+                MetricIcon::Link,
+                "Home Assistant",
+                tr(
+                    cs,
+                    if s.traffic.connected {
+                        ("Connected", "Připojeno")
+                    } else {
+                        ("No recent contact", "Bez aktuálního spojení")
+                    },
+                ),
+                if s.traffic.connected { GOOD } else { DIM },
+            );
+            metric(
+                ui,
+                MetricIcon::Encoder,
+                tr(cs, ("Accepting jobs", "Příjem úloh")),
+                tr(
+                    cs,
+                    if s.ready {
+                        ("Ready", "Připraven")
+                    } else {
+                        ("Not ready", "Nepřipraven")
+                    },
+                ),
+                if s.ready { GOOD } else { DIM },
+            );
+            metric(
+                ui,
+                MetricIcon::Video,
+                tr(cs, ("Encoding jobs", "Aktivní převody")),
+                &s.traffic.jobs.to_string(),
+                ACC,
+            );
+            metric(
+                ui,
+                MetricIcon::Receive,
+                tr(cs, ("From Home Assistant", "Příjem z Home Assistantu")),
+                &rate(s.traffic.rx, cs),
+                GOOD,
+            );
+            metric(
+                ui,
+                MetricIcon::Send,
+                tr(cs, ("To Home Assistant", "Odesílání do Home Assistantu")),
+                &rate(s.traffic.tx, cs),
+                ACC,
             );
             ui.add_space(4.);
             if action(
@@ -705,6 +750,94 @@ impl Desktop {
             }
             ui.colored_label(DIM,tr(cs,("Closing the window keeps the encoder in the notification area. To stop it, choose Quit from the tray menu.","Zavřením okna se kodér přesune do oznamovací oblasti. Úplně ho vypneš volbou Ukončit v nabídce u hodin.")));
         });
+    }
+}
+#[derive(Clone, Copy)]
+enum MetricIcon {
+    Link,
+    Encoder,
+    Receive,
+    Send,
+    Video,
+}
+fn metric_icon(ui: &mut Ui, kind: MetricIcon, color: C) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(29., 29.), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, 6., color.gamma_multiply(0.13));
+    let point = |x: f32, y: f32| r.min + egui::vec2(4. + x, 4. + y);
+    let st = egui::Stroke::new(1.7_f32, color);
+    let line =
+        |a: (f32, f32), b: (f32, f32)| p.line_segment([point(a.0, a.1), point(b.0, b.1)], st);
+    match kind {
+        MetricIcon::Link => {
+            p.rect_stroke(
+                egui::Rect::from_two_pos(point(2., 3.), point(19., 15.)),
+                2.,
+                st,
+                egui::StrokeKind::Inside,
+            );
+            line((10.5, 15.), (10.5, 18.));
+            line((7., 18.), (14., 18.));
+        }
+        MetricIcon::Video => {
+            p.rect_stroke(
+                egui::Rect::from_two_pos(point(2., 5.), point(19., 16.)),
+                2.,
+                st,
+                egui::StrokeKind::Inside,
+            );
+            for x in [6., 15.] {
+                line((x, 5.), (x, 16.));
+            }
+            for y in [9., 12.] {
+                line((2., y), (6., y));
+                line((15., y), (19., y));
+            }
+        }
+        MetricIcon::Encoder => {
+            p.rect_stroke(
+                egui::Rect::from_two_pos(point(3., 3.), point(18., 18.)),
+                2.,
+                st,
+                egui::StrokeKind::Inside,
+            );
+            p.add(egui::Shape::convex_polygon(
+                vec![point(8., 7.), point(8., 14.), point(14., 10.5)],
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+        MetricIcon::Receive | MetricIcon::Send => {
+            let down = matches!(kind, MetricIcon::Receive);
+            let (tail, head) = if down { (3., 14.) } else { (15., 4.) };
+            let bend = if down { head - 4. } else { head + 4. };
+            line((10.5, tail), (10.5, head));
+            line((6.5, bend), (10.5, head));
+            line((14.5, bend), (10.5, head));
+            line((4., 18.), (17., 18.));
+        }
+    }
+}
+fn metric(ui: &mut Ui, icon: MetricIcon, label: &str, value: &str, color: C) {
+    ui.horizontal_wrapped(|ui| {
+        metric_icon(ui, icon, color);
+        ui.label(RichText::new(label).color(DIM));
+        ui.label(RichText::new(value).strong());
+    });
+}
+fn rate(bytes: u64, cs: bool) -> String {
+    let (div, unit) = if bytes >= 1_048_576 {
+        (1_048_576., "MiB/s")
+    } else if bytes >= 1024 {
+        (1024., "KiB/s")
+    } else {
+        return format!("{bytes} B/s");
+    };
+    let text = format!("{:.1} {unit}", bytes as f64 / div);
+    if cs {
+        text.replace('.', ",")
+    } else {
+        text
     }
 }
 fn heading(ui: &mut Ui, title: &str, desc: &str) {

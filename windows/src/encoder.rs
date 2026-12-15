@@ -1,12 +1,18 @@
-use crate::network::Route;
+use crate::{
+    network::Route,
+    telemetry::{Counted, Meter, MAGIC},
+};
 use std::{
     collections::HashMap,
-    io,
+    io::{self, BufRead, BufReader, Read},
     net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
     os::windows::{io::AsRawHandle, process::CommandExt},
     path::Path,
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -47,22 +53,14 @@ impl Job {
         }
     }
 }
-// The public listener belongs to the controller. Only the authenticated FFmpeg server is reachable behind it.
-struct Connections {
-    stopped: bool,
-    clients: HashMap<u64, (TcpStream, TcpStream)>,
-}
-pub struct Encoder {
-    pub route: Route,
+
+pub struct Backend {
+    pub address: SocketAddr,
     child: Child,
     _job: Job,
-    connections: Arc<Mutex<Connections>>,
-    listener: Option<thread::JoinHandle<()>>,
 }
-impl Encoder {
-    pub fn start(dir: &Path, route: Route, key: &str) -> io::Result<Self> {
-        let public = TcpListener::bind((route.address, route.port))?;
-        public.set_nonblocking(true)?;
+impl Backend {
+    pub fn start(dir: &Path, key: &str, meter: Arc<Meter>) -> io::Result<Self> {
         for name in ["ffmpeg.exe", "ffprobe.exe", "ffmpeg-over-ip-server.exe"] {
             if !dir.join(name).is_file() {
                 return Err(io::Error::new(io::ErrorKind::NotFound, name));
@@ -75,9 +73,10 @@ impl Encoder {
             .env_remove("FFMPEG_OVER_IP_SERVER_CONFIG")
             .env("FFMPEG_OVER_IP_SERVER_ADDRESS", local.to_string())
             .env("FFMPEG_OVER_IP_SERVER_AUTH_SECRET", key)
+            .env("FFMPEG_OVER_IP_SERVER_LOG", "stderr")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
         let job = match Job::attach(&child) {
             Ok(j) => j,
@@ -95,96 +94,180 @@ impl Encoder {
             }
             thread::sleep(Duration::from_millis(80));
         }
-        let connections = Arc::new(Mutex::new(Connections {
+
+        let log = child.stderr.take().expect("piped encoder stderr");
+        thread::spawn(move || {
+            let mut reader = BufReader::new(log);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match (&mut reader).take(16 * 1024).read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if let Ok(text) = std::str::from_utf8(&line) {
+                            meter.server_log(text);
+                        }
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            address: local,
+            child,
+            _job: job,
+        })
+    }
+    pub fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+}
+impl Drop for Backend {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Gate {
+    stopped: bool,
+    backend: Option<SocketAddr>,
+    streams: HashMap<u16, (TcpStream, TcpStream)>,
+}
+impl Gate {
+    fn accepts_job(&self) -> bool {
+        !self.stopped && self.backend.is_some() && self.streams.len() < 8
+    }
+}
+pub struct Endpoint {
+    pub route: Route,
+    pub meter: Arc<Meter>,
+    gate: Arc<Mutex<Gate>>,
+    listener: Option<thread::JoinHandle<()>>,
+}
+impl Endpoint {
+    pub fn start(route: Route, key: &str) -> io::Result<Self> {
+        let public = TcpListener::bind((route.address, route.port))?;
+        public.set_nonblocking(true)?;
+        let gate = Arc::new(Mutex::new(Gate {
             stopped: false,
-            clients: HashMap::new(),
+            backend: None,
+            streams: HashMap::new(),
         }));
-        let state = connections.clone();
+        let meter = Arc::new(Meter::default());
+        let access = gate.clone();
+        let stats = meter.clone();
+        let key: Arc<str> = key.into();
         let listener = thread::spawn(move || {
-            let mut id = 0;
-            while !state.lock().unwrap().stopped {
+            let in_use = Arc::new(AtomicUsize::new(0));
+            while !access.lock().unwrap().stopped {
                 let (client, addr) = match public.accept() {
                     Ok(pair) => pair,
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(80));
+                        thread::sleep(Duration::from_millis(50));
                         continue;
                     }
                     Err(_) => break,
                 };
                 let SocketAddr::V4(v4) = addr else { continue };
-                if !route.accepts(*v4.ip()) || state.lock().unwrap().clients.len() >= 8 {
+                if !route.accepts(*v4.ip()) || in_use.load(Ordering::Relaxed) >= 24 {
                     continue;
                 }
-                let Ok(backend) = TcpStream::connect_timeout(&local, Duration::from_secs(1)) else {
-                    continue;
-                };
-                // Winsock inherits nonblocking mode from the listening socket.
-                if client.set_nonblocking(false).is_err() {
-                    continue;
-                }
-                let (Ok(c), Ok(b)) = (client.try_clone(), backend.try_clone()) else {
-                    continue;
-                };
-                let _ = client.set_nodelay(true);
-                let _ = backend.set_nodelay(true);
-                id += 1;
-                let key = id;
-                let state = state.clone();
-                {
-                    let mut s = state.lock().unwrap();
-                    if s.stopped {
-                        break;
-                    }
-                    s.clients.insert(key, (c, b));
-                }
+                let (slots, gate, meter, key) =
+                    (in_use.clone(), access.clone(), stats.clone(), key.clone());
+                slots.fetch_add(1, Ordering::Relaxed);
                 thread::spawn(move || {
-                    thread::scope(|scope| {
-                        scope.spawn(|| copy_half(&client, &backend));
-                        copy_half(&backend, &client);
-                    });
-                    state.lock().unwrap().clients.remove(&key);
+                    let _ = serve(client, &gate, &meter, &key);
+                    slots.fetch_sub(1, Ordering::Relaxed);
                 });
             }
         });
         Ok(Self {
             route,
-            child,
-            _job: job,
-            connections,
+            meter,
+            gate,
             listener: Some(listener),
         })
     }
-    pub fn clients(&self) -> usize {
-        self.connections.lock().unwrap().clients.len()
+    pub fn alive(&self) -> bool {
+        self.listener.as_ref().is_some_and(|t| !t.is_finished())
     }
-    pub fn alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
-            && self.listener.as_ref().is_some_and(|t| !t.is_finished())
+    pub fn accepts_job(&self) -> bool {
+        self.gate.lock().unwrap().accepts_job()
+    }
+    pub fn set_backend(&mut self, address: Option<SocketAddr>) {
+        let mut g = self.gate.lock().unwrap();
+        if g.backend != address {
+            g.backend = address;
+            for (a, b) in g.streams.values() {
+                let _ = a.shutdown(Shutdown::Both);
+                let _ = b.shutdown(Shutdown::Both);
+            }
+        }
     }
 }
-fn copy_half(mut src: &TcpStream, mut dest: &TcpStream) {
-    if io::copy(&mut src, &mut dest).is_ok() {
+fn serve(client: TcpStream, gate: &Mutex<Gate>, meter: &Meter, key: &str) -> io::Result<()> {
+    client.set_nonblocking(false)?;
+    client.set_nodelay(true)?;
+    client.set_read_timeout(Some(Duration::from_secs(2)))?;
+    // Both protocols are client-first. Peek preserves every byte of the FFmpeg Hello.
+    let mut prefix = [0; 1];
+    match client.peek(&mut prefix) {
+        Ok(0) => return Ok(()),
+        Ok(_) if prefix[0] == MAGIC[0] => {
+            let ready = gate.lock().unwrap().accepts_job();
+            return meter.respond(&client, key.as_bytes(), ready);
+        }
+        Ok(_) => (),
+        Err(e) => return Err(e),
+    }
+    client.set_read_timeout(None)?;
+    let address = gate.lock().unwrap().backend;
+    let Some(address) = address else {
+        return Ok(());
+    };
+    let backend = TcpStream::connect_timeout(&address, Duration::from_secs(1))?;
+    backend.set_nodelay(true)?;
+    let port = backend.local_addr()?.port();
+    {
+        let mut g = gate.lock().unwrap();
+        if g.stopped || g.backend != Some(address) || g.streams.len() >= 8 {
+            return Ok(());
+        }
+        g.streams
+            .insert(port, (client.try_clone()?, backend.try_clone()?));
+        meter.register(port);
+    }
+    thread::scope(|scope| {
+        scope.spawn(|| copy_half(&client, &backend, &meter.rx));
+        copy_half(&backend, &client, &meter.tx);
+    });
+    gate.lock().unwrap().streams.remove(&port);
+    meter.finish(port);
+    Ok(())
+}
+fn copy_half(mut src: &TcpStream, dest: &TcpStream, count: &AtomicU64) {
+    if io::copy(
+        &mut src,
+        &mut Counted {
+            socket: dest,
+            bytes: count,
+        },
+    )
+    .is_ok()
+    {
         let _ = dest.shutdown(Shutdown::Write);
     } else {
         let _ = src.shutdown(Shutdown::Both);
         let _ = dest.shutdown(Shutdown::Both);
     }
 }
-impl Drop for Encoder {
+impl Drop for Endpoint {
     fn drop(&mut self) {
-        {
-            let mut state = self.connections.lock().unwrap();
-            state.stopped = true;
-            for (a, b) in state.clients.values() {
-                let _ = a.shutdown(Shutdown::Both);
-                let _ = b.shutdown(Shutdown::Both);
-            }
-        }
+        self.gate.lock().unwrap().stopped = true;
+        self.set_backend(None);
         if let Some(t) = self.listener.take() {
             let _ = t.join();
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 fn owns_port(port: u16, pid: u32) -> io::Result<bool> {
@@ -308,7 +391,9 @@ mod tests {
             0
         );
         let key = STANDARD.encode(bytes);
-        let mut server = Encoder::start(Path::new(&dir), route, &key).unwrap();
+        let mut endpoint = Endpoint::start(route, &key).unwrap();
+        let mut server = Backend::start(Path::new(&dir), &key, endpoint.meter.clone()).unwrap();
+        endpoint.set_backend(Some(server.address));
         assert!(server.alive());
         let mut client = Command::new(probe)
             .env("FFMPEG_OVER_IP_CLIENT_ADDRESS", format!("{local}:{port}"))
@@ -321,10 +406,11 @@ mod tests {
                 "error",
                 "-f",
                 "lavfi",
+                "-re",
                 "-i",
                 "color=size=320x180:rate=5",
                 "-frames:v",
-                "5",
+                "16",
                 "-c:v",
                 "h264_nvenc",
                 "-f",
@@ -335,7 +421,14 @@ mod tests {
             .spawn()
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
+        let mut observed_job = false;
+        let mut observed_rx = false;
+        let mut observed_tx = false;
         loop {
+            let sample = endpoint.meter.sample();
+            observed_job |= sample.jobs == 1;
+            observed_rx |= sample.rx > 0;
+            observed_tx |= sample.tx > 0;
             if let Some(result) = client.try_wait().unwrap() {
                 assert!(result.success(), "{result}");
                 break;
@@ -347,7 +440,10 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(100));
         }
+        assert!(observed_job, "No active conversion was reported");
+        assert!(observed_rx && observed_tx, "Missing traffic measurements");
         drop(server);
+        drop(endpoint);
         assert!(TcpListener::bind((local, port)).is_ok());
     }
 }

@@ -3,6 +3,7 @@ mod encoder;
 mod instance;
 mod network;
 mod settings;
+mod telemetry;
 mod ui;
 mod worker;
 

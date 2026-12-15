@@ -1,7 +1,8 @@
 use crate::{
-    encoder::Encoder,
+    encoder::{test_gpu, Backend, Endpoint},
     network::{decide, discover, Mode, Networks, Route},
     settings::Settings,
+    telemetry::Sample,
 };
 use std::{
     net::Ipv4Addr,
@@ -20,7 +21,7 @@ pub struct Status {
     pub address: Option<Ipv4Addr>,
     pub mode: Mode,
     pub ready: bool,
-    pub clients: usize,
+    pub traffic: Sample,
     pub trial_left: u64,
     pub error: Option<String>,
 }
@@ -31,7 +32,7 @@ impl Default for Status {
             address: None,
             mode: Mode::NoLan,
             ready: false,
-            clients: 0,
+            traffic: Sample::default(),
             trial_left: 0,
             error: None,
         }
@@ -75,7 +76,9 @@ fn run(
     rx: Receiver<Command>,
     state: Arc<Mutex<Status>>,
 ) {
-    let mut encoder: Option<Encoder> = None;
+    let mut endpoint: Option<Endpoint> = None;
+    let mut backend: Option<Backend> = None;
+    let mut gpu_ok = false;
     let mut trial = None::<Instant>;
     let mut failed = None::<(Route, Instant, String)>;
     loop {
@@ -90,42 +93,82 @@ fn run(
                 status.address = address;
                 status.mode = mode;
                 status.nets = nets;
-                if let Some(e) = encoder.as_mut() {
-                    if Some(e.route) != route {
-                        encoder = None;
-                    } else if !e.alive() {
-                        failed = Some((e.route, now, "Encoder stopped".into()));
-                        encoder = None;
-                    }
+                // Pausing encoding leaves the authenticated monitor available on permitted networks.
+                let allowed = if cfg.enabled {
+                    route
+                } else {
+                    let allowed_settings = Settings {
+                        enabled: true,
+                        ..cfg.clone()
+                    };
+                    decide(&allowed_settings, &status.nets, false).1
+                };
+                if endpoint
+                    .as_ref()
+                    .is_some_and(|e| Some(e.route) != allowed || !e.alive())
+                {
+                    endpoint = None;
+                    backend = None;
+                    failed = None;
                 }
-                if let Some(route) = route {
-                    if encoder.is_none() {
-                        let retry = failed.as_ref().is_none_or(|(last, at, _)| {
-                            *last != route || at.elapsed() >= Duration::from_secs(15)
-                        });
-                        if retry {
-                            match Encoder::start(&dir, route, key) {
-                                Ok(e) => {
-                                    encoder = Some(e);
-                                    failed = None
+                if let Some(allowed) = allowed {
+                    if endpoint.is_none() {
+                        match Endpoint::start(allowed, key) {
+                            Ok(e) => endpoint = Some(e),
+                            Err(e) => status.error = Some(e.to_string()),
+                        }
+                    }
+                    if let Some(ep) = endpoint.as_mut() {
+                        if route.is_none() {
+                            ep.set_backend(None);
+                            backend = None;
+                            failed = None;
+                        } else {
+                            if backend.as_mut().is_some_and(|b| !b.alive()) {
+                                ep.set_backend(None);
+                                backend = None;
+                                failed = Some((allowed, now, "Encoder stopped".into()));
+                            }
+                            if backend.is_none()
+                                && failed.as_ref().is_none_or(|(_, at, _)| {
+                                    at.elapsed() >= Duration::from_secs(15)
+                                })
+                            {
+                                let start = (|| {
+                                    if !gpu_ok {
+                                        gpu_ok = test_gpu(&dir)?;
+                                        if !gpu_ok {
+                                            return Err(std::io::Error::other(
+                                                "H.264 NVENC test failed",
+                                            ));
+                                        }
+                                    }
+                                    Backend::start(&dir, key, ep.meter.clone())
+                                })();
+                                match start {
+                                    Ok(b) => {
+                                        ep.set_backend(Some(b.address));
+                                        backend = Some(b);
+                                        failed = None;
+                                    }
+                                    Err(e) => {
+                                        failed = Some((allowed, Instant::now(), e.to_string()))
+                                    }
                                 }
-                                Err(e) => failed = Some((route, Instant::now(), e.to_string())),
+                            }
+                            status.ready = ep.accepts_job();
+                            if let Some((_, _, e)) = &failed {
+                                status.error = Some(e.clone());
                             }
                         }
-                        if let Some((_, _, e)) = &failed {
-                            status.error = Some(e.clone());
-                        }
+                        status.traffic = ep.meter.sample();
                     }
-                    if let Some(e) = &encoder {
-                        status.ready = true;
-                        status.clients = e.clients();
-                    }
-                } else {
-                    failed = None;
                 }
             }
             Err(e) => {
-                encoder = None;
+                endpoint = None;
+                backend = None;
+                failed = None;
                 status.error = Some(e.to_string());
             }
         }
