@@ -161,7 +161,10 @@ impl Tray {
         self.open
             .set_text(tr(cs, ("Open Immich Expander", "Otevřít Immich Expander")));
         self.toggle.set_text(if enabled {
-            tr(cs, ("Pause encoding", "Pozastavit kódování"))
+            tr(
+                cs,
+                ("Finish jobs and pause", "Dokončit převody a pozastavit"),
+            )
         } else {
             tr(cs, ("Enable encoding", "Povolit kódování"))
         });
@@ -243,7 +246,7 @@ impl Desktop {
             }
         });
         let worker = Worker::new(cfg.clone(), key.clone(), dir.clone());
-        tray.labels(cfg.language == "cs", cfg.enabled);
+        tray.labels(cfg.language == "cs", cfg.enabled && !cfg.drain);
         if !hidden {
             window.reveal();
         }
@@ -278,8 +281,10 @@ impl Desktop {
             self.feedback = e.to_string();
             return false;
         }
-        self.tray.labels(cfg.language == "cs", cfg.enabled);
+        self.tray
+            .labels(cfg.language == "cs", cfg.enabled && !cfg.drain);
         self.draft.enabled = cfg.enabled;
+        self.draft.drain = cfg.drain;
         self.draft.language = cfg.language.clone();
         self.cfg = cfg.clone();
         let _ = self.worker.tx.send(Command::Apply(cfg));
@@ -287,7 +292,8 @@ impl Desktop {
     }
     fn toggle(&mut self) {
         let mut cfg = self.cfg.clone();
-        cfg.enabled = !cfg.enabled;
+        cfg.drain = cfg.enabled && !cfg.drain;
+        cfg.enabled = true;
         self.save(cfg);
     }
     fn language(&mut self, choice: &str) {
@@ -303,6 +309,17 @@ impl Desktop {
             self.cs(),
             if s.error.is_some() {
                 ("Encoder needs attention", "Kodér vyžaduje kontrolu")
+            } else if let Some((local, remote, count)) = s.admission.filter(|(l, r, _)| *l || *r) {
+                match (count, local, remote) {
+                    (0, _, _) => (
+                        "Paused · safe to close",
+                        "Pozastaveno · notebook můžeš vypnout",
+                    ),
+                    _ => (
+                        "Finishing active transfers",
+                        "Dokončují se rozpracované převody",
+                    ),
+                }
             } else if s.traffic.jobs > 0 {
                 ("Encoding video", "Probíhá kódování")
             } else if s.ready {
@@ -421,14 +438,26 @@ impl Desktop {
                 ui,
                 tr(
                     cs,
-                    if self.cfg.enabled {
-                        ("Pause encoding", "Pozastavit kódování")
+                    if self.cfg.enabled && !self.cfg.drain {
+                        ("Finish jobs and pause", "Dokončit převody a pozastavit")
                     } else {
                         ("Enable encoding", "Povolit kódování")
                     },
                 ),
             ) {
                 self.toggle();
+            }
+            if s.admission.is_some_and(|(_, remote, _)| remote) {
+                ui.colored_label(
+                    DIM,
+                    tr(
+                        cs,
+                        (
+                            "New jobs are paused in Home Assistant → Pairing.",
+                            "Příjem úloh je pozastavený v Home Assistantu → Párování.",
+                        ),
+                    ),
+                );
             }
         });
         card(ui, |ui| video_activity(ui, cs, s.traffic.activity.as_ref()));
@@ -923,6 +952,17 @@ fn video_activity(ui: &mut Ui, cs: bool, activity: Option<&Activity>) {
                 tr(cs, ("Duration unknown", "Délka neznámá"))
             ));
         }
+        let passed = video.elapsed.map_or_else(|| "—".into(), video_time);
+        let left = video
+            .eta
+            .map_or_else(|| "—".into(), |v| video_time(v.ceil()));
+        ui.label(format!(
+            "{} {}   ·   {} {}",
+            tr(cs, ("Elapsed", "Běží")),
+            passed,
+            tr(cs, ("Est. remaining", "Zbývá asi")),
+            left
+        ));
     }
     ui.separator();
     ui.label(
@@ -979,6 +1019,86 @@ fn video_activity(ui: &mut Ui, cs: bool, activity: Option<&Activity>) {
                 video_time(a.coverage as f64)
             ),
         );
+    }
+    ui.separator();
+    egui::CollapsingHeader::new(tr(cs, ("Conversion history", "Historie převodů"))).show(
+        ui,
+        |ui| {
+            if a.history.is_empty() {
+                ui.label(tr(
+                    cs,
+                    (
+                        "No recorded conversions yet.",
+                        "Zatím žádné zaznamenané převody.",
+                    ),
+                ));
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs_f64();
+            for row in &a.history {
+                ui.label(RichText::new(&row.name).strong());
+                let age = ((now - row.ended).max(0.) / 60.) as u64;
+                ui.label(format!(
+                    "{} · {} · {} · {}",
+                    row.engine,
+                    reason(&row.result, cs),
+                    video_time(row.elapsed),
+                    if cs {
+                        format!("před {age} min")
+                    } else {
+                        format!("{age} min ago")
+                    }
+                ));
+                if let Some(src) = row.input_bytes {
+                    let size = |n: u64| format!("{:.2} MiB", n as f64 / 1048576.);
+                    if let Some(dst) = row.output_bytes.filter(|_| src > 0) {
+                        ui.label(format!(
+                            "{} → {}   ·   {} {} ({:+.1} %)",
+                            size(src),
+                            size(dst),
+                            size(src.abs_diff(dst)),
+                            if dst <= src {
+                                tr(cs, ("smaller", "méně"))
+                            } else {
+                                tr(cs, ("larger", "více"))
+                            },
+                            100. * (dst as f64 / src as f64 - 1.)
+                        ));
+                    } else {
+                        ui.label(format!(
+                            "{} {}",
+                            tr(cs, ("Original", "Originál")),
+                            size(src)
+                        ));
+                    }
+                }
+                for attempt in &row.attempts {
+                    ui.colored_label(
+                        DIM,
+                        format!("{} · {}", attempt.name, reason(&attempt.reason, cs)),
+                    );
+                }
+                ui.separator();
+            }
+        },
+    );
+}
+fn reason(value: &str, cs: bool) -> &str {
+    match value {
+        "Done" => tr(cs, ("Completed", "Dokončeno")),
+        "Offline" => tr(cs, ("Offline", "Nedostupný")),
+        "Draining" => tr(cs, ("Finishing jobs, paused", "Pozastaven příjem")),
+        "NotAccepting" => tr(cs, ("Encoder not accepting work", "Kodér nepřijímá úlohy")),
+        "Disabled" => tr(cs, ("Offloading disabled", "Offloading vypnutý")),
+        "LocalCodec" => tr(
+            cs,
+            ("Local codec or options", "Místní kodek nebo parametry"),
+        ),
+        "ConnectionLost" => tr(cs, ("Connection lost", "Ztráta spojení")),
+        "Cancelled" => tr(cs, ("Cancelled", "Zrušeno")),
+        _ => value,
     }
 }
 fn action(ui: &mut Ui, label: &str) -> bool {

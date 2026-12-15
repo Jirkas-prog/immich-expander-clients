@@ -130,12 +130,18 @@ impl Drop for Backend {
 
 struct Gate {
     stopped: bool,
+    local_drain: bool,
+    remote_drain: bool,
     backend: Option<SocketAddr>,
     streams: HashMap<u16, (TcpStream, TcpStream)>,
 }
 impl Gate {
     fn accepts_job(&self) -> bool {
-        !self.stopped && self.backend.is_some() && self.streams.len() < 8
+        !self.stopped
+            && !self.local_drain
+            && !self.remote_drain
+            && self.backend.is_some()
+            && self.streams.len() < 8
     }
 }
 pub struct Endpoint {
@@ -150,6 +156,8 @@ impl Endpoint {
         public.set_nonblocking(true)?;
         let gate = Arc::new(Mutex::new(Gate {
             stopped: false,
+            local_drain: false,
+            remote_drain: false,
             backend: None,
             streams: HashMap::new(),
         }));
@@ -194,6 +202,11 @@ impl Endpoint {
     pub fn accepts_job(&self) -> bool {
         self.gate.lock().unwrap().accepts_job()
     }
+    pub fn local_drain(&self, value: bool) -> (bool, bool, usize) {
+        let mut g = self.gate.lock().unwrap();
+        g.local_drain = value;
+        (g.local_drain, g.remote_drain, g.streams.len())
+    }
     pub fn set_backend(&mut self, address: Option<SocketAddr>) {
         let mut g = self.gate.lock().unwrap();
         if g.backend != address {
@@ -215,7 +228,14 @@ fn serve(client: TcpStream, gate: &Mutex<Gate>, meter: &Meter, key: &str) -> io:
         Ok(0) => return Ok(()),
         Ok(_) if prefix[0] == MAGIC[0] => {
             let ready = gate.lock().unwrap().accepts_job();
-            return meter.respond(&client, key.as_bytes(), ready);
+            return meter.respond(&client, key.as_bytes(), ready, |drain| {
+                let mut g = gate.lock().unwrap();
+                g.remote_drain = drain;
+                [
+                    u8::from(g.local_drain) | (u8::from(g.remote_drain) << 1),
+                    g.streams.len() as u8,
+                ]
+            });
         }
         Ok(_) => (),
         Err(e) => return Err(e),
@@ -230,7 +250,7 @@ fn serve(client: TcpStream, gate: &Mutex<Gate>, meter: &Meter, key: &str) -> io:
     let port = backend.local_addr()?.port();
     {
         let mut g = gate.lock().unwrap();
-        if g.stopped || g.backend != Some(address) || g.streams.len() >= 8 {
+        if !g.accepts_job() || g.backend != Some(address) {
             return Ok(());
         }
         g.streams
@@ -429,7 +449,20 @@ mod tests {
         let mut observed_tx = false;
         loop {
             let sample = endpoint.meter.sample();
-            observed_job |= sample.jobs == 1;
+            if !observed_job && sample.jobs == 1 {
+                let (_, _, streams) = endpoint.local_drain(true);
+                assert!(streams > 0);
+                assert!(!endpoint.accepts_job());
+                let mut refused = TcpStream::connect((local, port)).unwrap();
+                use std::io::Write;
+                refused.write_all(b"test").unwrap();
+                refused
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut b = [0; 1];
+                assert!(!matches!(refused.read(&mut b), Ok(1)));
+                observed_job = true;
+            }
             observed_rx |= sample.rx > 0;
             observed_tx |= sample.tx > 0;
             if let Some(result) = client.try_wait().unwrap() {

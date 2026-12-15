@@ -23,6 +23,24 @@ pub struct Video {
     pub name: String,
     pub duration: Option<f64>,
     pub position: f64,
+    pub elapsed: Option<f64>,
+    pub eta: Option<f64>,
+}
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Attempt {
+    pub name: String,
+    pub reason: String,
+}
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Conversion {
+    pub name: String,
+    pub engine: String,
+    pub ended: f64,
+    pub elapsed: f64,
+    pub input_bytes: Option<u64>,
+    pub output_bytes: Option<u64>,
+    pub result: String,
+    pub attempts: Vec<Attempt>,
 }
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Average {
@@ -35,6 +53,12 @@ pub struct Activity {
     pub videos: Vec<Video>,
     pub averages: Vec<Average>,
     pub coverage: u64,
+    #[serde(default)]
+    pub history: Vec<Conversion>,
+    #[serde(default)]
+    pub protocol: u8,
+    #[serde(default)]
+    pub drain: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -135,7 +159,13 @@ impl Meter {
             tx: s.rates[1],
         }
     }
-    pub fn respond(&self, mut socket: &TcpStream, key: &[u8], ready: bool) -> io::Result<()> {
+    pub fn respond(
+        &self,
+        mut socket: &TcpStream,
+        key: &[u8],
+        ready: bool,
+        admission: impl FnOnce(bool) -> [u8; 2],
+    ) -> io::Result<()> {
         socket.set_read_timeout(Some(Duration::from_secs(2)))?;
         socket.set_write_timeout(Some(Duration::from_secs(2)))?;
         let mut magic = [0; 4];
@@ -207,6 +237,16 @@ impl Meter {
         mac.verify_slice(&signature)
             .map_err(|_| io::Error::other("Invalid activity signature"))?;
         let activity: Activity = serde_json::from_slice(&body)?;
+        if activity.protocol == 2 {
+            let state = admission(activity.drain);
+            let mut auth = Hmac::<Sha256>::new_from_slice(key).expect("HMAC key");
+            auth.update(b"expander/admission/v1");
+            auth.update(&nonce);
+            auth.update(&verifier);
+            auth.update(&state);
+            socket.write_all(&state)?;
+            socket.write_all(&auth.finalize().into_bytes())?;
+        }
         self.state.lock().unwrap().activity = Some((Instant::now(), activity));
         Ok(())
     }
@@ -239,11 +279,16 @@ mod tests {
         thread::scope(|scope| {
             let handler = scope.spawn(|| {
                 let (s, _) = listener.accept().unwrap();
-                meter.respond(&s, b"ephemeral-test", true).unwrap();
+                meter
+                    .respond(&s, b"ephemeral-test", true, |drain| {
+                        [if drain { 2 } else { 0 }, 1]
+                    })
+                    .unwrap();
             });
             let code = r#"import sys, monitor
-summary={"videos":[{"id":"test","name":"video-test.mp4","position":24,"duration":60}],"coverage":60,"averages":[{"minutes":1,"per_min":2,"realtime":1.5}]}
-assert monitor.poll({"address":sys.argv[1],"secret":"ephemeral-test"},summary)["ready"]
+summary={"protocol":2,"drain":True,"videos":[{"id":"test","name":"video-test.mp4","position":24,"duration":60}],"coverage":60,"averages":[{"minutes":1,"per_min":2,"realtime":1.5}]}
+r=monitor.poll({"address":sys.argv[1],"secret":"ephemeral-test"},summary)
+assert r["remoteDrain"] and r["streams"]==1
 "#;
             let status = Command::new("python")
                 .args(["-c", code, &addr])

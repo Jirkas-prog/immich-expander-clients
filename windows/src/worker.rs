@@ -21,6 +21,7 @@ pub struct Status {
     pub address: Option<Ipv4Addr>,
     pub mode: Mode,
     pub ready: bool,
+    pub admission: Option<(bool, bool, usize)>,
     pub traffic: Sample,
     pub trial_left: u64,
     pub error: Option<String>,
@@ -32,6 +33,7 @@ impl Default for Status {
             address: None,
             mode: Mode::NoLan,
             ready: false,
+            admission: None,
             traffic: Sample::default(),
             trial_left: 0,
             error: None,
@@ -119,6 +121,7 @@ fn run(
                         }
                     }
                     if let Some(ep) = endpoint.as_mut() {
+                        status.admission = Some(ep.local_drain(cfg.drain));
                         if route.is_none() {
                             ep.set_backend(None);
                             backend = None;

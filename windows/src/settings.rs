@@ -11,6 +11,8 @@ const ENTRY: &str = "Immich Expander";
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Settings {
     pub enabled: bool,
+    #[serde(default)]
+    pub drain: bool,
     pub home_only: bool,
     pub network: String,
     pub gateway: String,
@@ -22,6 +24,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: true,
+            drain: false,
             home_only: true,
             network: String::new(),
             gateway: String::new(),
