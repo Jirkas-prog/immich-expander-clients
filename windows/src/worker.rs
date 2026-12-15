@@ -41,6 +41,7 @@ impl Default for Status {
     }
 }
 pub enum Command {
+    Skip(String),
     Apply(Settings),
     Trial(bool),
     Stop,
@@ -177,6 +178,11 @@ fn run(
         }
         *state.lock().unwrap() = status;
         match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(Command::Skip(id)) => {
+                if let Some(ep) = &endpoint {
+                    ep.meter.request_skip(id);
+                }
+            }
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(Command::Apply(new)) => {
                 if cfg.peer != new.peer

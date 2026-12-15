@@ -132,8 +132,19 @@ class Worker:
                     marker.unlink(missing_ok=True)
                 self.remote_pause = pause
             flags = int((STATE / "paused").exists()) | (int(pause) << 1)
+            marker = RUN / "skip"
+            try:
+                token = marker.read_bytes()
+            except FileNotFoundError:
+                token = b""
+            if token and view.get("skipProtocol")==1 and any(v.get("id")==token.hex() and v.get("canSkip") and not v.get("skipping") for v in view.get("videos", [])):
+                flags |= 4
+            else:
+                token = b""
             status = bytes([flags, self.streams])
             writer.write(status + self.sign(b"expander/admission/v1",nonce,verifier,status))
+            if token:
+                writer.write(token + self.sign(b"expander/skip/v1",nonce,verifier,token))
             await writer.drain()
         self.activity = view
         self.last_activity = time.monotonic()
@@ -250,7 +261,8 @@ def clock(value):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("command", choices=["serve","status","pair","pause","resume","check"])
+    cli.add_argument("command", choices=["serve","status","pair","pause","resume","check","skip"])
+    cli.add_argument("--id", help="Transfer ID shown by status")
     cli.add_argument("--json", action="store_true", help="Print machine-readable status")
     args = cli.parse_args()
     cfg = settings()
@@ -275,6 +287,16 @@ def main():
         value = json.loads((RUN / "status.json").read_text())
         if time.time() - value["timestamp"] > 8:
             raise RuntimeError("Service status is stale")
+        if args.command=="skip":
+            view=value["activity"]
+            jobs=[v for v in view.get("videos", []) if v.get("canSkip") and (args.id is None or v["id"]==args.id)]
+            if not value["connected"] or view.get("skipProtocol")!=1 or len(jobs)!=1:
+                raise RuntimeError("Choose one active transfer from status with --id")
+            token=bytes.fromhex(jobs[0]["id"])
+            if len(token)!=16: raise ValueError("Invalid transfer ID")
+            replace(RUN / "skip", token)
+            print("Skip requested:",ascii(jobs[0]["name"]))
+            return
         if args.json:
             print(json.dumps(value))
             return
@@ -284,7 +306,7 @@ def main():
         print(f"Receive {value['rx']/1024:.1f} KiB/s | send {value['tx']/1024:.1f} KiB/s")
         activity = value["activity"]
         for v in activity.get("videos", []):
-            print(f"{ascii(v['name'])}  elapsed {clock(v.get('elapsed'))}  remaining ~{clock(v.get('eta'))}")
+            print(f"{v.get('id','')}  {ascii(v['name'])}  elapsed {clock(v.get('elapsed'))}  remaining ~{clock(v.get('eta'))}")
         for a in activity.get("averages", []):
             print(f"{a['minutes']} min: {a['per_min']:.2f} videos/min, {a['realtime']:.2f}x realtime")
         for entry in activity.get("history", [])[:5]:

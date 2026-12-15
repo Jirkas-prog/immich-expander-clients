@@ -10,6 +10,8 @@ Existing Video Tunnel installations keep their DPAPI-protected pairing credentia
 
 ## Desktop controls
 
+With Immich Expander 0.10.0 or later, **Encoder → Video progress → Skip video** asks Home Assistant to cancel that transfer. The router discards its temporary output, records **Skipped** in history and lets Immich continue.
+
 - **Encoder** shows encoder readiness, verified Home Assistant contact, running video conversions, and tunnel throughput received and sent by this PC. Pause or resume encoding and run a five-frame H.264 NVENC test.
 - **Video progress**, under Encoder, shows the source file, processed time, and percentage when duration is available. The table reports videos/min and realtime encoding speed over 1, 5, 10, 30 and 60 minutes, including idle time. Before a full window is available it uses the displayed observation time. Install Home Assistant add-on 0.7.0 or later for these readings.
 - **Finish jobs and pause** lets existing streams (including the result upload) drain and refuses new jobs. The encoder shows when it is safe to shut down. Resume on this PC for a local pause, or in Pairing for a pause requested by Home Assistant.

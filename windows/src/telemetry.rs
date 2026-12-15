@@ -20,6 +20,12 @@ const RESPONSE: &[u8] = b"expander/monitor/response/v1";
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Video {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default, rename = "canSkip")]
+    pub can_skip: bool,
+    #[serde(default)]
+    pub skipping: bool,
     pub name: String,
     pub duration: Option<f64>,
     pub position: f64,
@@ -50,6 +56,8 @@ pub struct Average {
 }
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Activity {
+    #[serde(default, rename = "skipProtocol")]
+    pub skip_protocol: u8,
     pub videos: Vec<Video>,
     pub averages: Vec<Average>,
     pub coverage: u64,
@@ -70,6 +78,7 @@ pub struct Sample {
     pub tx: u64,
 }
 struct State {
+    skip: Option<String>,
     sessions: HashMap<u16, bool>,
     last_contact: Option<Instant>,
     activity: Option<(Instant, Activity)>,
@@ -86,6 +95,7 @@ impl Default for Meter {
     fn default() -> Self {
         Self {
             state: Mutex::new(State {
+                skip: None,
                 sessions: HashMap::new(),
                 last_contact: None,
                 activity: None,
@@ -99,6 +109,16 @@ impl Default for Meter {
     }
 }
 impl Meter {
+    pub fn request_skip(&self, id: String) {
+        let mut state = self.state.lock().unwrap();
+        if state.activity.as_ref().is_some_and(|(at, a)| {
+            at.elapsed() < Duration::from_secs(18)
+                && a.skip_protocol == 1
+                && a.videos.iter().any(|v| v.can_skip && v.id == id)
+        }) {
+            state.skip = Some(id);
+        }
+    }
     pub fn register(&self, port: u16) {
         self.state.lock().unwrap().sessions.insert(port, false);
     }
@@ -238,7 +258,25 @@ impl Meter {
             .map_err(|_| io::Error::other("Invalid activity signature"))?;
         let activity: Activity = serde_json::from_slice(&body)?;
         if activity.protocol == 2 {
-            let state = admission(activity.drain);
+            let mut state = admission(activity.drain);
+            let mut reading = self.state.lock().unwrap();
+            let skip = reading
+                .skip
+                .as_ref()
+                .filter(|id| {
+                    activity.skip_protocol == 1
+                        && activity
+                            .videos
+                            .iter()
+                            .any(|v| v.can_skip && !v.skipping && &v.id == *id)
+                })
+                .and_then(|id| decode_job(id));
+            if skip.is_some() {
+                state[0] |= 4;
+            } else {
+                reading.skip = None;
+            }
+            drop(reading);
             let mut auth = Hmac::<Sha256>::new_from_slice(key).expect("HMAC key");
             auth.update(b"expander/admission/v1");
             auth.update(&nonce);
@@ -246,10 +284,29 @@ impl Meter {
             auth.update(&state);
             socket.write_all(&state)?;
             socket.write_all(&auth.finalize().into_bytes())?;
+            if let Some(job) = skip {
+                let mut auth = Hmac::<Sha256>::new_from_slice(key).expect("HMAC key");
+                auth.update(b"expander/skip/v1");
+                auth.update(&nonce);
+                auth.update(&verifier);
+                auth.update(&job);
+                socket.write_all(&job)?;
+                socket.write_all(&auth.finalize().into_bytes())?;
+            }
         }
         self.state.lock().unwrap().activity = Some((Instant::now(), activity));
         Ok(())
     }
+}
+fn decode_job(id: &str) -> Option<[u8; 16]> {
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut bytes = [0; 16];
+    for (i, b) in bytes.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&id[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(bytes)
 }
 pub struct Counted<'a> {
     pub socket: &'a TcpStream,
@@ -278,17 +335,24 @@ mod tests {
         let addr = listener.local_addr().unwrap().to_string();
         thread::scope(|scope| {
             let handler = scope.spawn(|| {
-                let (s, _) = listener.accept().unwrap();
-                meter
-                    .respond(&s, b"ephemeral-test", true, |drain| {
-                        [if drain { 2 } else { 0 }, 1]
-                    })
-                    .unwrap();
+                for round in 0..2 {
+                    let (s, _) = listener.accept().unwrap();
+                    meter
+                        .respond(&s, b"ephemeral-test", true, |drain| {
+                            [if drain { 2 } else { 0 }, 1]
+                        })
+                        .unwrap();
+                    if round == 0 {
+                        meter.request_skip("1234567890abcdef1234567890abcdef".to_owned());
+                    }
+                }
             });
             let code = r#"import sys, monitor
-summary={"protocol":2,"drain":True,"videos":[{"id":"test","name":"video-test.mp4","position":24,"duration":60}],"coverage":60,"averages":[{"minutes":1,"per_min":2,"realtime":1.5}]}
+summary={"protocol":2,"skipProtocol":1,"drain":True,"videos":[{"id":"1234567890abcdef1234567890abcdef","canSkip":True,"name":"video-test.mp4","position":24,"duration":60}],"coverage":60,"averages":[{"minutes":1,"per_min":2,"realtime":1.5}]}
 r=monitor.poll({"address":sys.argv[1],"secret":"ephemeral-test"},summary)
 assert r["remoteDrain"] and r["streams"]==1
+r=monitor.poll({"address":sys.argv[1],"secret":"ephemeral-test"},summary)
+assert r["skipJob"] == summary["videos"][0]["id"]
 "#;
             let status = Command::new("python")
                 .args(["-c", code, &addr])

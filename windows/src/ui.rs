@@ -460,7 +460,9 @@ impl Desktop {
                 );
             }
         });
-        card(ui, |ui| video_activity(ui, cs, s.traffic.activity.as_ref()));
+        card(ui, |ui| {
+            video_activity(ui, cs, s.traffic.activity.as_ref(), &self.worker.tx)
+        });
         card(ui, |ui| {
             ui.label(RichText::new("NVIDIA NVENC").strong().size(19.));
             ui.colored_label(DIM,tr(cs,("Encode five test frames on the GPU. Resolution and bitrate for library videos are set in Immich.","Test zakóduje na GPU pět snímků. Rozlišení a datový tok videí z galerie nastavuješ v Immichu.")));
@@ -900,7 +902,12 @@ fn video_time(value: f64) -> String {
     let seconds = value as u64;
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
-fn video_activity(ui: &mut Ui, cs: bool, activity: Option<&Activity>) {
+fn video_activity(
+    ui: &mut Ui,
+    cs: bool,
+    activity: Option<&Activity>,
+    commands: &std::sync::mpsc::Sender<Command>,
+) {
     ui.label(
         RichText::new(tr(cs, ("Video progress", "Průběh převodu")))
             .strong()
@@ -932,7 +939,22 @@ fn video_activity(ui: &mut Ui, cs: bool, activity: Option<&Activity>) {
         );
     }
     for video in &a.videos {
-        ui.label(RichText::new(&video.name).strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(&video.name).strong());
+            if a.skip_protocol == 1 && video.can_skip {
+                let label = if video.skipping {
+                    tr(cs, ("Skipping…", "Přeskakuji…"))
+                } else {
+                    tr(cs, ("Skip video", "Přeskočit video"))
+                };
+                if ui
+                    .add_enabled(!video.skipping, egui::Button::new(label))
+                    .clicked()
+                {
+                    let _ = commands.send(Command::Skip(video.id.clone()));
+                }
+            }
+        });
         if let Some(total) = video.duration.filter(|x| *x > 0.) {
             let ratio = (video.position / total).clamp(0., 1.);
             ui.add(
@@ -1088,6 +1110,7 @@ fn video_activity(ui: &mut Ui, cs: bool, activity: Option<&Activity>) {
 fn reason(value: &str, cs: bool) -> &str {
     match value {
         "Done" => tr(cs, ("Completed", "Dokončeno")),
+        "Skipped" => tr(cs, ("Skipped", "Přeskočeno")),
         "Offline" => tr(cs, ("Offline", "Nedostupný")),
         "Draining" => tr(cs, ("Finishing jobs, paused", "Pozastaven příjem")),
         "NotAccepting" => tr(cs, ("Encoder not accepting work", "Kodér nepřijímá úlohy")),
