@@ -1,0 +1,39 @@
+import asyncio
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import expander
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "video_tunnel"))
+import monitor
+
+
+class Client(unittest.IsolatedAsyncioTestCase):
+    async def test_authenticated_monitor_pause_resume_and_occupied_encoder(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(expander, "STATE", Path(tmp)):
+            worker = expander.Worker({"assistant":"127.0.0.1"}, b"test credential")
+            worker.up = True
+            server = await asyncio.start_server(worker.connection, "127.0.0.1", 0)
+            async with server:
+                address = "127.0.0.1:" + str(server.sockets[0].getsockname()[1])
+                peer = {"address":address, "secret":"test credential"}
+                async def poll(pause):
+                    return await asyncio.to_thread(monitor.poll,peer,{"protocol":2,"drain":pause})
+                result = await poll(True)
+                self.assertTrue(result["remoteDrain"])
+                self.assertFalse(worker.accepting())
+                self.assertTrue((Path(tmp)/"remote-paused").exists())
+                forged = await asyncio.to_thread(monitor.poll,dict(peer,secret="wrong"),{"protocol":2,"drain":False})
+                self.assertEqual(forged["state"],"unverified")
+                self.assertFalse(worker.accepting())
+                await poll(False)
+                self.assertTrue(worker.accepting())
+                worker.streams = 1
+                self.assertFalse(worker.accepting())
+                self.assertEqual((await poll(True))["streams"],1)
+
+
+if __name__ == "__main__":
+    unittest.main()

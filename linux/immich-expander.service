@@ -1,0 +1,39 @@
+[Unit]
+Description=Immich Expander Linux video encoder
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/bin/immich-expander serve
+Restart=on-failure
+RestartSec=15
+DynamicUser=yes
+User=immich-expander
+SupplementaryGroups=render
+StateDirectory=immich-expander
+StateDirectoryMode=0700
+RuntimeDirectory=immich-expander
+RuntimeDirectoryMode=0700
+CacheDirectory=immich-expander
+Environment=XDG_CACHE_HOME=/var/cache/immich-expander
+UMask=0077
+Nice=10
+CPUWeight=20
+CPUQuota=150%
+MemoryMax=768M
+MemorySwapMax=64M
+OOMScoreAdjust=500
+TasksMax=96
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+DevicePolicy=closed
+DeviceAllow=/dev/dri/renderD128 rw
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

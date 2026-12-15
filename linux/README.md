@@ -1,0 +1,17 @@
+# Immich Expander for Linux
+
+Terminal encoder for the Immich Expander Home Assistant app (0.9.0+). One H.264 conversion runs at a time. Linux offers VA-API on `/dev/dri/renderD128` or software encoding with libx264. The service tests the selected encoder on real frames before taking jobs.
+
+On a systemd host with Python 3.10+ and a working VA-API driver, run the installer from this directory. The first address belongs to the Linux computer, the second to Home Assistant. Reserve the computer's address on the router so its pairing continues to work.
+
+```sh
+sudo python3 install.py --listen "$ENCODER_LAN_IP" --assistant "$HOME_ASSISTANT_LAN_IP" --codec vaapi
+sudo immich-expander status
+sudo immich-expander pair
+```
+
+In **Immich Expander → Pairing → Pair computer**, paste the private pairing code and name the computer. Choose **Offloading → Video encoding**, add it at the desired priority and save. An existing Windows computer can retain first priority. The Linux client accepts requests only from the configured Home Assistant IP. Use a trusted LAN for media transport. The key stays in the service's private state directory during upgrades.
+
+Use `sudo immich-expander status --json` for current transfers, elapsed time, ETA, throughput and history. Use `sudo immich-expander pause` to finish active work, and `sudo immich-expander resume` to accept work again. The pause in Home Assistant is independent. Use `journalctl -u immich-expander` for startup errors. For software-only hosts choose `--codec x264`. The service starts at boot, with lower CPU priority, a 150% CPU quota and 768 MiB memory limit. Use a systemd override to change resource limits.
+
+The installer verifies the [ffmpeg-over-ip 7.0.0 archive](https://github.com/steelbrain/ffmpeg-over-ip/releases/tag/v7.0.0) against its release SHA-256. The distribution contains FFmpeg with remote file I/O support. For an offline installation use `--archive /path/to/linux-amd64-ffmpeg-over-ip-server.zip`.
