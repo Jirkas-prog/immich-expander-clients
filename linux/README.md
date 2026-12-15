@@ -10,7 +10,7 @@ sudo immich-expander status
 sudo immich-expander pair
 ```
 
-In **Immich Expander → Pairing → Pair computer**, paste the private pairing code and name the computer. Choose **Offloading → Video encoding**, add it at the desired priority and save. An existing Windows computer can retain first priority. The Linux client accepts requests only from the configured Home Assistant IP. Use a trusted LAN for media transport. The key stays in the service's private state directory during upgrades.
+In **Immich Expander → Pairing → Pair computer**, paste the private pairing code and name the computer. **Test video** sends a one-second clip, reads the returned MP4 and verifies all twelve frames. Choose **Offloading → Video encoding**, add the computer at the desired priority and save. An existing Windows computer can retain first priority. The Linux client accepts requests only from the configured Home Assistant IP. Permit that source IP to reach the configured TCP port in the host firewall. Use a trusted LAN for media transport. The key stays in the service's private state directory during upgrades.
 
 Use `sudo immich-expander status --json` for current transfers, elapsed time, ETA, throughput and history. Use `sudo immich-expander pause` to finish active work, and `sudo immich-expander resume` to accept work again. The pause in Home Assistant is independent. Use `journalctl -u immich-expander` for startup errors. For software-only hosts choose `--codec x264`. The service starts at boot, with lower CPU priority, a 150% CPU quota and 768 MiB memory limit. Use a systemd override to change resource limits.
 
