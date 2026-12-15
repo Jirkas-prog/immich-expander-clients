@@ -1,0 +1,878 @@
+use crate::{
+    encoder::test_gpu,
+    instance::{Instance, Signal},
+    network::Mode,
+    settings::{self, Settings},
+    worker::{Command, Status, Worker},
+};
+use eframe::egui::{self, Color32 as C, RichText, Ui};
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+        Arc,
+    },
+    thread,
+    time::Duration,
+};
+use tray_icon::{
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+    Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
+};
+
+const BG: C = C::from_rgb(17, 20, 26);
+const PANEL: C = C::from_rgb(26, 31, 40);
+const EDGE: C = C::from_rgb(53, 61, 75);
+const TEXT: C = C::from_rgb(237, 241, 249);
+const DIM: C = C::from_rgb(169, 181, 201);
+const ACC: C = C::from_rgb(180, 198, 255);
+const GOOD: C = C::from_rgb(129, 221, 177);
+type Pair = (&'static str, &'static str);
+fn tr(cs: bool, words: Pair) -> &'static str {
+    if cs {
+        words.1
+    } else {
+        words.0
+    }
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Encoder,
+    Pairing,
+    Network,
+    Settings,
+}
+#[derive(Clone, Copy)]
+enum Event {
+    Open,
+    Toggle,
+    Quit,
+    Trial(bool),
+    Gpu(bool),
+}
+pub fn app_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../video_tunnel/icon.png"))
+        .expect("bundled icon")
+}
+fn show(ctx: &egui::Context) {
+    for c in [
+        egui::ViewportCommand::Visible(true),
+        egui::ViewportCommand::Minimized(false),
+        egui::ViewportCommand::Focus,
+    ] {
+        ctx.send_viewport_cmd(c);
+    }
+    ctx.request_repaint();
+}
+#[derive(Clone, Copy)]
+struct AppWindow(isize);
+impl AppWindow {
+    fn from_context(
+        cc: &eframe::CreationContext<'_>,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let RawWindowHandle::Win32(handle) = cc.window_handle()?.as_raw() else {
+            return Err(std::io::Error::other("Missing Windows window").into());
+        };
+        Ok(Self(handle.hwnd.get()))
+    }
+    fn reveal(self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let hwnd = self.0 as windows_sys::Win32::Foundation::HWND;
+        unsafe {
+            let cmd = if IsIconic(hwnd) != 0 {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            };
+            ShowWindowAsync(hwnd, cmd);
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+fn send_ui(tx: &Sender<Event>, ctx: &egui::Context, window: AppWindow, event: Event) {
+    let _ = tx.send(event);
+    if matches!(event, Event::Open | Event::Quit) {
+        // A hidden viewport may not receive another frame to service an egui visibility command.
+        window.reveal();
+    }
+    ctx.request_repaint();
+}
+struct Tray {
+    _icon: TrayIcon,
+    open: MenuItem,
+    toggle: MenuItem,
+    quit: MenuItem,
+}
+impl Tray {
+    fn new(
+        ctx: &egui::Context,
+        tx: &Sender<Event>,
+        window: AppWindow,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let menu = Menu::new();
+        let open = MenuItem::new("Open Immich Expander", true, None);
+        let toggle = MenuItem::new("Pause encoding", true, None);
+        let quit = MenuItem::new("Quit", true, None);
+        menu.append_items(&[&open, &toggle, &PredefinedMenuItem::separator(), &quit])?;
+        let i = app_icon();
+        let tray = TrayIconBuilder::new()
+            .with_tooltip("Immich Expander")
+            .with_menu(Box::new(menu))
+            .with_icon(Icon::from_rgba(i.rgba, i.width, i.height)?)
+            .with_menu_on_left_click(false)
+            .build()?;
+        let (a, b, c) = (open.id().clone(), toggle.id().clone(), quit.id().clone());
+        let target = tx.clone();
+        let ui = ctx.clone();
+        MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
+            if e.id == a {
+                send_ui(&target, &ui, window, Event::Open)
+            } else if e.id == b {
+                send_ui(&target, &ui, window, Event::Toggle)
+            } else if e.id == c {
+                send_ui(&target, &ui, window, Event::Quit)
+            }
+        })));
+        let target = tx.clone();
+        let ui = ctx.clone();
+        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+            if matches!(
+                e,
+                TrayIconEvent::Click {
+                    button: tray_icon::MouseButton::Left,
+                    button_state: tray_icon::MouseButtonState::Up,
+                    ..
+                }
+            ) {
+                send_ui(&target, &ui, window, Event::Open);
+            }
+        }));
+        Ok(Self {
+            _icon: tray,
+            open,
+            toggle,
+            quit,
+        })
+    }
+    fn labels(&self, cs: bool, enabled: bool) {
+        self.open
+            .set_text(tr(cs, ("Open Immich Expander", "Otevřít Immich Expander")));
+        self.toggle.set_text(if enabled {
+            tr(cs, ("Pause encoding", "Pozastavit kódování"))
+        } else {
+            tr(cs, ("Enable encoding", "Povolit kódování"))
+        });
+        self.quit.set_text(tr(cs, ("Quit", "Ukončit")));
+    }
+}
+pub struct Desktop {
+    window: AppWindow,
+    cfg: Settings,
+    draft: Settings,
+    port: String,
+    secret: String,
+    worker: Worker,
+    dir: PathBuf,
+    tray: Tray,
+    rx: Receiver<Event>,
+    tx: Sender<Event>,
+    running: Arc<AtomicBool>,
+    page: Page,
+    first: bool,
+    hidden: bool,
+    startup_frame: bool,
+    quitting: bool,
+    auto: bool,
+    gpu: Option<bool>,
+    gpu_busy: bool,
+    feedback: String,
+}
+impl Desktop {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        cfg: Settings,
+        key: String,
+        dir: PathBuf,
+        instance: Instance,
+        hidden: bool,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let ctx = &cc.egui_ctx;
+        let mut v = egui::Visuals::dark();
+        v.panel_fill = BG;
+        v.window_fill = PANEL;
+        v.override_text_color = Some(TEXT);
+        v.faint_bg_color = PANEL;
+        v.extreme_bg_color = C::from_rgb(14, 18, 24);
+        v.selection.bg_fill = C::from_rgb(61, 79, 122);
+        v.widgets.inactive.bg_fill = C::from_rgb(41, 49, 62);
+        v.widgets.inactive.weak_bg_fill = C::from_rgb(41, 49, 62);
+        v.widgets.hovered.bg_fill = C::from_rgb(58, 70, 89);
+        v.widgets.noninteractive.bg_stroke.color = EDGE;
+        ctx.set_visuals(v);
+        ctx.style_mut(|s| {
+            s.spacing.item_spacing = egui::vec2(10., 9.);
+            s.spacing.button_padding = egui::vec2(13., 7.);
+            s.spacing.interact_size.y = 30.;
+        });
+        let (tx, rx) = mpsc::channel();
+        let window = AppWindow::from_context(cc)?;
+        let tray = Tray::new(ctx, &tx, window)?;
+        let running = Arc::new(AtomicBool::new(true));
+        let alive = running.clone();
+        let target = tx.clone();
+        let ui = ctx.clone();
+        thread::spawn(move || {
+            while alive.load(Ordering::Acquire) {
+                if let Some(s) = instance.poll() {
+                    send_ui(
+                        &target,
+                        &ui,
+                        window,
+                        match s {
+                            Signal::Open => Event::Open,
+                            Signal::Trial => Event::Trial(true),
+                            Signal::End => Event::Trial(false),
+                            Signal::Quit => Event::Quit,
+                        },
+                    );
+                }
+                thread::sleep(Duration::from_millis(150));
+            }
+        });
+        let worker = Worker::new(cfg.clone(), key.clone(), dir.clone());
+        tray.labels(cfg.language == "cs", cfg.enabled);
+        if !hidden {
+            window.reveal();
+        }
+        Ok(Self {
+            window,
+            draft: cfg.clone(),
+            port: cfg.port.to_string(),
+            secret: key,
+            worker,
+            dir,
+            tray,
+            rx,
+            tx,
+            running,
+            page: Page::Encoder,
+            first: cfg.language.is_empty(),
+            hidden,
+            startup_frame: true,
+            quitting: false,
+            auto: settings::autostart()?,
+            gpu: None,
+            gpu_busy: false,
+            feedback: String::new(),
+            cfg,
+        })
+    }
+    fn cs(&self) -> bool {
+        self.cfg.language == "cs"
+    }
+    fn save(&mut self, cfg: Settings) -> bool {
+        if let Err(e) = cfg.save() {
+            self.feedback = e.to_string();
+            return false;
+        }
+        self.tray.labels(cfg.language == "cs", cfg.enabled);
+        self.draft.enabled = cfg.enabled;
+        self.draft.language = cfg.language.clone();
+        self.cfg = cfg.clone();
+        let _ = self.worker.tx.send(Command::Apply(cfg));
+        true
+    }
+    fn toggle(&mut self) {
+        let mut cfg = self.cfg.clone();
+        cfg.enabled = !cfg.enabled;
+        self.save(cfg);
+    }
+    fn language(&mut self, choice: &str) {
+        let mut cfg = self.cfg.clone();
+        cfg.language = choice.into();
+        if self.save(cfg) {
+            self.first = false;
+            self.feedback.clear();
+        }
+    }
+    fn status_text(&self, s: &Status) -> &'static str {
+        tr(
+            self.cs(),
+            if s.error.is_some() {
+                ("Encoder needs attention", "Kodér vyžaduje kontrolu")
+            } else if s.ready && s.clients > 0 {
+                ("Connected to Home Assistant", "Spojeno s Home Assistantem")
+            } else if s.ready {
+                ("Ready to encode", "Připraven ke kódování")
+            } else {
+                match s.mode {
+                    Mode::Off => ("Encoding paused", "Kódování pozastaveno"),
+                    Mode::NoTail => ("Waiting for Tailscale", "Čeká na Tailscale"),
+                    Mode::Away => ("Waiting for the home network", "Čeká na domácí síť"),
+                    Mode::NoLan => ("Waiting for a private network", "Čeká na privátní síť"),
+                    Mode::Ready => ("Starting encoder", "Spouští se kodér"),
+                }
+            },
+        )
+    }
+    fn encoder(&mut self, ui: &mut Ui, ctx: &egui::Context, s: &Status) {
+        let cs = self.cs();
+        heading(
+            ui,
+            tr(cs, ("Video encoding", "Kódování videí")),
+            tr(
+                cs,
+                (
+                    "This computer processes H.264 video for Immich using NVIDIA NVENC.",
+                    "Tento počítač převádí videa pro Immich do H.264 pomocí NVIDIA NVENC.",
+                ),
+            ),
+        );
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(if s.ready { GOOD } else { ACC }, "●");
+                ui.label(RichText::new(self.status_text(s)).strong().size(20.));
+            });
+            if let Some(error) = &s.error {
+                ui.label(error);
+            }
+            if s.trial_left > 0 {
+                ui.colored_label(
+                    GOOD,
+                    format!(
+                        "{}  {}:{:02}",
+                        tr(cs, ("Temporary access", "Dočasný přístup")),
+                        s.trial_left / 60,
+                        s.trial_left % 60
+                    ),
+                );
+            }
+            ui.separator();
+            row(
+                ui,
+                tr(cs, ("Connection", "Spojení")),
+                if self.cfg.peer.is_empty() {
+                    "LAN"
+                } else {
+                    "Tailscale"
+                },
+            );
+            row(
+                ui,
+                tr(cs, ("Computer address", "Adresa počítače")),
+                &s.address
+                    .map_or("—".into(), |a| format!("{}:{}", a, self.cfg.port)),
+            );
+            row(
+                ui,
+                tr(cs, ("Active connections", "Aktivní spojení")),
+                &s.clients.to_string(),
+            );
+            ui.add_space(4.);
+            if action(
+                ui,
+                tr(
+                    cs,
+                    if self.cfg.enabled {
+                        ("Pause encoding", "Pozastavit kódování")
+                    } else {
+                        ("Enable encoding", "Povolit kódování")
+                    },
+                ),
+            ) {
+                self.toggle();
+            }
+        });
+        card(ui, |ui| {
+            ui.label(RichText::new("NVIDIA NVENC").strong().size(19.));
+            ui.colored_label(DIM,tr(cs,("Encode five test frames on the GPU. Resolution and bitrate for library videos are set in Immich.","Test zakóduje na GPU pět snímků. Rozlišení a datový tok videí z galerie nastavuješ v Immichu.")));
+            if ui
+                .add_enabled(
+                    !self.gpu_busy,
+                    egui::Button::new(tr(cs, ("Test GPU encoder", "Otestovat kodér GPU"))),
+                )
+                .clicked()
+            {
+                self.gpu_busy = true;
+                self.gpu = None;
+                let dir = self.dir.clone();
+                let tx = self.tx.clone();
+                let ctx = ctx.clone();
+                let window = self.window;
+                thread::spawn(move || {
+                    send_ui(
+                        &tx,
+                        &ctx,
+                        window,
+                        Event::Gpu(test_gpu(&dir).unwrap_or(false)),
+                    )
+                });
+            }
+            if self.gpu_busy {
+                ui.spinner();
+            }
+            if let Some(ok) = self.gpu {
+                ui.colored_label(
+                    if ok { GOOD } else { ACC },
+                    tr(
+                        cs,
+                        if ok {
+                            (
+                                "H.264 encoding succeeded",
+                                "Kódování H.264 proběhlo úspěšně",
+                            )
+                        } else {
+                            (
+                                "Test failed. Check the NVIDIA driver and FFmpeg installation.",
+                                "Test selhal. Zkontroluj ovladač NVIDIA a instalaci FFmpeg.",
+                            )
+                        },
+                    ),
+                );
+            }
+        });
+    }
+    fn pairing(&mut self, ui: &mut Ui, ctx: &egui::Context, s: &Status) {
+        let cs = self.cs();
+        heading(
+            ui,
+            tr(cs, ("Pairing", "Párování")),
+            tr(
+                cs,
+                (
+                    "Add this computer to Immich Expander on your Home Assistant.",
+                    "Přidej tento počítač do Immich Expanderu v Home Assistantu.",
+                ),
+            ),
+        );
+        card(ui, |ui| {
+            row(
+                ui,
+                tr(cs, ("Computer", "Počítač")),
+                &std::env::var("COMPUTERNAME").unwrap_or_default(),
+            );
+            row(
+                ui,
+                tr(cs, ("Endpoint", "Adresa kodéru")),
+                &s.address
+                    .map_or("—".into(), |a| format!("{}:{}", a, self.cfg.port)),
+            );
+            if !self.cfg.peer.is_empty() {
+                row(
+                    ui,
+                    tr(cs, ("Allowed Raspberry Pi", "Povolené Raspberry Pi")),
+                    &self.cfg.peer,
+                );
+            }
+            ui.separator();
+            ui.label(tr(
+                cs,
+                (
+                    "1. Copy the pairing code from this computer.",
+                    "1. Zkopíruj párovací údaj tohoto počítače.",
+                ),
+            ));
+            ui.label(tr(cs,("2. Open Immich Expander → Pairing → Pair computer. Name the computer and paste the code.","2. Otevři Immich Expander → Párování → Spárovat počítač. Počítač pojmenuj a vlož údaj.")));
+            ui.label(tr(
+                cs,
+                (
+                    "3. In Offloading → Video encoding, add it to the task and save its priority.",
+                    "3. V Offloading → Kódování videí ho přiřaď k úloze a ulož pořadí.",
+                ),
+            ));
+            let usable = s
+                .address
+                .filter(|a| settings::is_tail(*a) != self.cfg.peer.is_empty());
+            ui.add_enabled_ui(usable.is_some(), |ui| {
+                if action(ui, tr(cs, ("Copy pairing code", "Kopírovat párovací údaj"))) {
+                    if let Some(a) = usable {
+                        ctx.copy_text(settings::pair_code(a, &self.cfg, &self.secret));
+                        self.feedback =
+                            tr(cs, ("Pairing code copied", "Párovací údaj zkopírován")).into();
+                    }
+                }
+            });
+            if usable.is_none() {
+                ui.colored_label(
+                    DIM,
+                    tr(
+                        cs,
+                        (
+                            "Select a connected network or configure Tailscale under Network.",
+                            "V sekci Síť vyber připojenou síť nebo nastav Tailscale.",
+                        ),
+                    ),
+                );
+            }
+        });
+    }
+    fn network(&mut self, ui: &mut Ui, s: &Status) {
+        let cs = self.cs();
+        heading(
+            ui,
+            tr(cs, ("Network", "Síť")),
+            tr(
+                cs,
+                (
+                    "Choose where this computer can accept encoding jobs.",
+                    "Nastav, ve které síti může počítač přijímat videa ke zpracování.",
+                ),
+            ),
+        );
+        card(ui, |ui| {
+            ui.label(
+                RichText::new(tr(cs, ("Home network", "Domácí síť")))
+                    .strong()
+                    .size(18.),
+            );
+            ui.checkbox(
+                &mut self.draft.home_only,
+                tr(
+                    cs,
+                    ("Only allow encoding at home", "Povolit kódování jen doma"),
+                ),
+            );
+            let title = s
+                .nets
+                .lans
+                .iter()
+                .find(|l| l.id.eq_ignore_ascii_case(&self.draft.network))
+                .map(|l| l.name.as_str())
+                .unwrap_or(if self.draft.network.is_empty() {
+                    tr(cs, ("Select network", "Vyber síť"))
+                } else {
+                    tr(
+                        cs,
+                        ("Saved network (disconnected)", "Uložená síť (odpojena)"),
+                    )
+                });
+            egui::ComboBox::from_id_salt("network")
+                .width(300.)
+                .selected_text(title)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut self.draft.network,
+                        String::new(),
+                        tr(cs, ("No selected profile", "Bez vybraného profilu")),
+                    );
+                    for l in &s.nets.lans {
+                        ui.selectable_value(
+                            &mut self.draft.network,
+                            l.id.clone(),
+                            format!("{} · {}", l.name, l.address),
+                        );
+                    }
+                });
+            ui.label(tr(cs, ("Home gateway MAC", "MAC domácí brány")));
+            ui.text_edit_singleline(&mut self.draft.gateway);
+            if let Some(mac) = s
+                .nets
+                .lans
+                .iter()
+                .find(|l| l.id.eq_ignore_ascii_case(&self.draft.network))
+                .and_then(|l| l.gateway_mac.as_ref())
+            {
+                if ui
+                    .small_button(format!(
+                        "{}  {}",
+                        tr(cs, ("Use gateway", "Použít bránu")),
+                        mac
+                    ))
+                    .clicked()
+                {
+                    self.draft.gateway = mac.clone();
+                }
+            }
+        });
+        card(ui, |ui| {
+            ui.label(
+                RichText::new(tr(cs, ("Encoder connection", "Připojení kodéru")))
+                    .strong()
+                    .size(18.),
+            );
+            ui.label(tr(
+                cs,
+                (
+                    "Raspberry Pi Tailscale IPv4 (leave empty for LAN)",
+                    "Tailscale IPv4 Raspberry Pi (pro LAN ponech prázdné)",
+                ),
+            ));
+            ui.text_edit_singleline(&mut self.draft.peer);
+            ui.label(tr(cs, ("Listening port", "Port kodéru")));
+            ui.add(egui::TextEdit::singleline(&mut self.port).desired_width(90.));
+            ui.colored_label(DIM,tr(cs,("After changing the endpoint, update this computer’s pairing code in Expander.","Po změně adresy nebo portu aktualizuj párovací údaj počítače v Expanderu.")));
+            if action(
+                ui,
+                tr(cs, ("Save network settings", "Uložit nastavení sítě")),
+            ) {
+                let mut next = self.draft.clone();
+                next.peer = next.peer.trim().into();
+                let gateway = next.gateway.trim();
+                next.gateway = settings::mac(gateway).unwrap_or_else(|| gateway.into());
+                next.port = self.port.trim().parse().unwrap_or(0);
+                if !next.valid() {
+                    self.feedback = tr(
+                        cs,
+                        (
+                            "Check the Tailscale address, gateway MAC and port (1024–65535).",
+                            "Zkontroluj adresu Tailscale, MAC brány a port (1024–65535).",
+                        ),
+                    )
+                    .into();
+                } else if self.save(next.clone()) {
+                    self.draft = next;
+                    self.feedback =
+                        tr(cs, ("Network settings saved", "Nastavení sítě uloženo")).into();
+                }
+            }
+        });
+        let active = s.trial_left > 0;
+        if ui
+            .add_enabled(
+                self.cfg.enabled && !self.cfg.peer.is_empty() && s.nets.tail.is_some(),
+                egui::Button::new(tr(
+                    cs,
+                    if active {
+                        ("End temporary access", "Ukončit dočasný přístup")
+                    } else {
+                        (
+                            "Allow paired Pi for 5 minutes",
+                            "Povolit spárované Pi na 5 minut",
+                        )
+                    },
+                )),
+            )
+            .clicked()
+        {
+            let _ = self.worker.tx.send(Command::Trial(!active));
+        }
+        ui.colored_label(DIM,tr(cs,("Temporary access works away from home for the configured Tailscale peer and expires automatically.","Dočasný přístup funguje i mimo domov pouze pro nastavené Raspberry přes Tailscale a sám vyprší.")));
+    }
+    fn preferences(&mut self, ui: &mut Ui) {
+        let cs = self.cs();
+        heading(
+            ui,
+            tr(cs, ("App settings", "Nastavení aplikace")),
+            tr(
+                cs,
+                (
+                    "Preferences for this Windows account.",
+                    "Předvolby pro tento účet Windows.",
+                ),
+            ),
+        );
+        card(ui, |ui| {
+            ui.label(
+                RichText::new(tr(cs, ("Language", "Jazyk")))
+                    .strong()
+                    .size(18.),
+            );
+            ui.horizontal(|ui| {
+                if ui.selectable_label(!cs, "English").clicked() {
+                    self.language("en");
+                }
+                if ui.selectable_label(cs, "Čeština").clicked() {
+                    self.language("cs");
+                }
+            });
+        });
+        card(ui, |ui| {
+            ui.label(
+                RichText::new(tr(cs, ("Startup", "Spouštění")))
+                    .strong()
+                    .size(18.),
+            );
+            let mut value = self.auto;
+            if ui
+                .checkbox(
+                    &mut value,
+                    tr(
+                        cs,
+                        (
+                            "Start in the notification area at Windows sign-in",
+                            "Po přihlášení do Windows spustit v oznamovací oblasti",
+                        ),
+                    ),
+                )
+                .changed()
+            {
+                match std::env::current_exe().and_then(|exe| settings::set_autostart(value, &exe)) {
+                    Ok(()) => self.auto = value,
+                    Err(e) => self.feedback = e.to_string(),
+                }
+            }
+            ui.colored_label(DIM,tr(cs,("Closing the window keeps the encoder in the notification area. To stop it, choose Quit from the tray menu.","Zavřením okna se kodér přesune do oznamovací oblasti. Úplně ho vypneš volbou Ukončit v nabídce u hodin.")));
+        });
+    }
+}
+fn heading(ui: &mut Ui, title: &str, desc: &str) {
+    ui.label(RichText::new(title).size(28.).strong());
+    ui.colored_label(DIM, desc);
+    ui.add_space(9.);
+}
+fn card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(PANEL)
+        .stroke(egui::Stroke::new(1_f32, EDGE))
+        .inner_margin(17)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            body(ui);
+        });
+    ui.add_space(4.);
+}
+fn row(ui: &mut Ui, label: &str, value: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.add_sized(
+            [145., 23.],
+            egui::Label::new(RichText::new(label).color(DIM)),
+        );
+        ui.label(RichText::new(value).strong());
+    });
+}
+fn action(ui: &mut Ui, label: &str) -> bool {
+    ui.add(
+        egui::Button::new(RichText::new(label).color(BG).strong())
+            .fill(ACC)
+            .corner_radius(15),
+    )
+    .clicked()
+}
+impl eframe::App for Desktop {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                Event::Open => {
+                    self.hidden = false;
+                    show(ctx)
+                }
+                Event::Toggle => self.toggle(),
+                Event::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close)
+                }
+                Event::Gpu(ok) => {
+                    self.gpu_busy = false;
+                    self.gpu = Some(ok)
+                }
+                Event::Trial(start) => {
+                    let _ = self.worker.tx.send(Command::Trial(start));
+                }
+            }
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.hidden = true;
+        }
+        let cs = self.cs();
+        let s = self.worker.state.lock().unwrap().clone();
+        egui::TopBottomPanel::top("mast")
+            .frame(
+                egui::Frame::new()
+                    .fill(C::from_rgb(22, 26, 34))
+                    .inner_margin(egui::Margin::symmetric(24, 12)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(33., 36.), egui::Sense::hover());
+                    for (n, col) in [C::from_rgb(100, 116, 174), C::from_rgb(137, 156, 231), ACC]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let x = r.left() + n as f32 * 2.;
+                        let y = r.top() + 23. - n as f32 * 8.;
+                        ui.painter().add(egui::Shape::convex_polygon(
+                            vec![
+                                egui::pos2(x, y),
+                                egui::pos2(x + 23., y - 8.),
+                                egui::pos2(x + 23., y - 2.),
+                                egui::pos2(x, y + 6.),
+                            ],
+                            col,
+                            egui::Stroke::NONE,
+                        ));
+                    }
+                    ui.label(RichText::new("Immich Expander").size(23.).strong());
+                });
+                if !self.first {
+                    ui.horizontal_wrapped(|ui| {
+                        for (page, label) in [
+                            (Page::Encoder, ("Encoder", "Kodér")),
+                            (Page::Pairing, ("Pairing", "Párování")),
+                            (Page::Network, ("Network", "Síť")),
+                            (Page::Settings, ("App settings", "Nastavení aplikace")),
+                        ] {
+                            let active = self.page == page;
+                            let text = RichText::new(tr(cs, label))
+                                .size(if active { 16. } else { 15. })
+                                .color(if active { ACC } else { DIM });
+                            let r = ui.add(
+                                egui::Button::new(if active { text.strong() } else { text })
+                                    .frame(false),
+                            );
+                            if active {
+                                ui.painter().line_segment(
+                                    [r.rect.left_bottom(), r.rect.right_bottom()],
+                                    egui::Stroke::new(2_f32, ACC),
+                                );
+                            }
+                            if r.clicked() {
+                                self.page = page;
+                                self.feedback.clear();
+                            }
+                        }
+                    });
+                }
+            });
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(BG)
+                    .inner_margin(egui::Margin::symmetric(24, 19)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(self.page as u8)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if self.first {
+                            heading(ui, "Choose your language", "Vyber si jazyk rozhraní.");
+                            ui.horizontal(|ui| {
+                                if action(ui, "English") {
+                                    self.language("en");
+                                }
+                                if ui.button("Čeština").clicked() {
+                                    self.language("cs");
+                                }
+                            });
+                        } else {
+                            match self.page {
+                                Page::Encoder => self.encoder(ui, ctx, &s),
+                                Page::Pairing => self.pairing(ui, ctx, &s),
+                                Page::Network => self.network(ui, &s),
+                                Page::Settings => self.preferences(ui),
+                            }
+                        }
+                        if !self.feedback.is_empty() {
+                            ui.add_space(6.);
+                            ui.colored_label(ACC, &self.feedback);
+                        }
+                    });
+            });
+        // eframe shows its root window after the very first paint, even for a tray launch.
+        if std::mem::take(&mut self.startup_frame) && self.hidden {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        if !self.hidden {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+}
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Release);
+    }
+}

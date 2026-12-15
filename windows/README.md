@@ -1,11 +1,22 @@
-# Video Tunnel for Windows
+# Immich Expander for Windows
 
-Windows 10/11 x64 tray application for a notebook with an NVIDIA GPU and a current NVENC-capable driver. Download this repository from GitHub and run `install.ps1` from this directory using Windows PowerShell. The installer verifies the pinned upstream binary archive, builds the tray application with the Windows .NET Framework compiler and installs a per-user Start Menu shortcut.
+A Rust desktop client for a Windows 10/11 x64 computer with an NVIDIA GPU. It runs in the notification area and accepts Immich video encoding jobs according to your network preferences. Immich controls resolution, bitrate and job concurrency. Home Assistant controls the order of paired computers and the local fallback.
 
-For a stable pairing, enter the Raspberry's Tailscale IPv4 and select the trusted home network or enter the home router's MAC address. Save and copy the pairing credential to the Home Assistant app. The notebook only accepts connections from that Raspberry on its Tailscale address, with the encoder bound to loopback. Home-only mode still requires a matching physical gateway or Windows network profile. A five-minute test allows that one peer while away and expires automatically. Both devices need Tailscale running for this mode.
+## Install
 
-For plain LAN use, leave the Tailscale peer field empty, select the connected private network and reserve the notebook's IPv4 address in DHCP. Windows Firewall must permit TCP 5050 from the Home Assistant host on the chosen interface.
+Extract the Windows package and run `install.ps1` in Windows PowerShell. The installer uses your Windows account and creates **Start → Immich Expander**. The prebuilt package needs no Rust toolchain. To install from this source directory, install Rust for Windows MSVC and the Visual Studio C++ Build Tools, then run the same script. It builds with the committed Cargo lockfile and verifies the ffmpeg-over-ip 7.0.0 archive before installation.
 
-Windows starts the app in the notification area at user sign-in. Encoding is enabled by default on the selected home network. Choose that network once while connected. Subsequent sign-ins retain your network and your latest encoding preference. Open Video Tunnel from Start or the tray to change them.
+Existing Video Tunnel installations keep their DPAPI-protected pairing credential, trusted network, encoding preference and startup choice. Finish any active conversion before updating. On first open, choose English or Czech. You can change this later in **App settings**.
 
-Closing the window leaves the tray running. Use the tray menu to reopen, disable encoding or exit. The shared secret is generated locally and stored using Windows DPAPI for the current user. For removal, exit the tray, delete the installed VideoTunnel program folder, both Video Tunnel shortcuts (Start Menu and Startup) and the per-user registry key `HKCU\Software\VideoTunnel`.
+## Desktop controls
+
+- **Encoder** shows whether this PC is listening, its endpoint and current connections. Pause or resume encoding and run a five-frame H.264 NVENC test.
+- **Pairing** copies this computer’s pairing code. Paste it under **Pairing** in the Home Assistant add-on. Assign the computer under **Offloading → Video encoding**. Treat the code as a credential. An existing pairing still works after upgrading at the same address.
+- **Network** sets the Windows network profile or router MAC used to recognize home, the listening port and the Raspberry Pi’s Tailscale IPv4. Home-only mode waits for a matching profile or gateway. The temporary override accepts only the configured Pi and expires after five minutes. Leave the peer field empty for direct IPv4 LAN use. The LAN listener accepts private addresses on the selected subnet. For LAN, reserve the PC address in DHCP and allow the chosen port from Home Assistant in Windows Firewall.
+- **App settings** selects the language and whether to start in the notification area at Windows sign-in. Close the window to keep the encoder running. One desktop client owns the encoder across Windows sessions. Opening it again in the same session restores the existing window. Left-click the tray icon or launch it again from Start to reopen it. Choose **Quit** in the tray menu to exit.
+
+## Verify
+
+`cargo test --release --locked` runs the network policy, credential and migration-format tests. Run `VideoTunnel.exe --diagnose` from PowerShell with output piped to `Out-String` for current policy and endpoint information. Use the GUI GPU test or `VideoTunnel.exe --gpu-check` beside the installed FFmpeg binaries. To test reopening and concurrent launches on the interactive Windows desktop, set `EXPANDER_INTERACTIVE_EXE` to the installed executable and run `cargo test --release --test window_lifecycle -- --ignored`. This opens the client, closes it to the tray, launches it six times, and exercises the tray click callback. The GUI’s connection count describes TCP sessions, including readiness probes.
+
+To remove the client, turn off startup in **App settings**, quit from the tray, and delete the app’s Start Menu shortcut and installation directory. The pairing credential and preferences remain under `HKCU\Software\VideoTunnel`. Remove that key only if you intend to forget this computer’s pairing.
