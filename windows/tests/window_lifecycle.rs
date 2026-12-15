@@ -88,6 +88,7 @@ fn visible_main(exe: &Path) -> Option<Window> {
         .into_iter()
         .find(|w| w.title == "Immich Expander" && w.visible && unsafe { IsIconic(w.hwnd) } == 0)
 }
+#[track_caller]
 fn close_to_tray(win: &Window) {
     assert_ne!(unsafe { PostMessageW(win.hwnd, WM_CLOSE, 0, 0) }, 0);
     until(|| (unsafe { IsWindowVisible(win.hwnd) } == 0).then_some(()))
@@ -98,7 +99,9 @@ fn close_to_tray(win: &Window) {
 fn reopen_from_start_and_tray() {
     let exe =
         PathBuf::from(env::var_os("EXPANDER_INTERACTIVE_EXE").expect("EXPANDER_INTERACTIVE_EXE"));
-    let _launch = start(&exe).unwrap();
+    if visible_main(&exe).is_none() {
+        start(&exe).unwrap();
+    }
     let main = until(|| visible_main(&exe))
         .unwrap_or_else(|| panic!("Opening failed; client windows: {:?}", owned(&exe)));
     close_to_tray(&main);
