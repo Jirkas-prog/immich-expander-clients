@@ -18,10 +18,16 @@ try {
     foreach ($name in 'VideoTunnel.exe','ffmpeg-over-ip-server.exe','ffmpeg.exe','ffprobe.exe','LICENSE','LICENSE.ffmpeg') {
         Copy-Item -LiteralPath (Join-Path $work $name) -Destination (Join-Path $Destination $name) -Force
     }
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'Video Tunnel.lnk'))
+    $shell = New-Object -ComObject WScript.Shell
+    $link = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'Video Tunnel.lnk'))
     $link.TargetPath = Join-Path $Destination 'VideoTunnel.exe'
     $link.WorkingDirectory = $Destination
     $link.Save()
+    $startup = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Startup')) 'Video Tunnel.lnk'))
+    $startup.TargetPath = $link.TargetPath
+    $startup.WorkingDirectory = $Destination
+    $startup.Arguments = '--tray'
+    $startup.Save()
     if (!$NoLaunch) { Start-Process -FilePath $link.TargetPath -WorkingDirectory $Destination }
 } finally {
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'

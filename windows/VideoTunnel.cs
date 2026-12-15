@@ -10,6 +10,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -50,13 +51,14 @@ namespace VideoTunnel {
         readonly Label status=new Label {AutoSize=true,MaximumSize=new Size(500,0)};
         readonly Button copy=new Button {Text="Kopírovat párovací údaj",AutoSize=true};
         readonly NotifyIcon icon=new NotifyIcon();
-        readonly Timer timer=new Timer {Interval=3000};
+        readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer {Interval=3000};
         string chosen, bound, secret;
-        bool rebuilding, quitting;
+        bool rebuilding, quitting, startHidden;
         Process child;
         DateTime retry;
         static Label Title(string s,float size) {return new Label {Text=s,AutoSize=true,Font=new Font("Segoe UI",size,FontStyle.Bold),Margin=new Padding(3,14,3,7)};}
-        public Window() {
+        public Window(bool startInTray, EventWaitHandle openWindow) {
+            startHidden=startInTray;
             Text="Video Tunnel"; Width=570; Height=455; MinimumSize=new Size(500,410);
             Font=new Font("Segoe UI",10); BackColor=Color.FromArgb(22,26,32); ForeColor=Color.FromArgb(232,239,250);
             var stack=new FlowLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(24,7,24,16),FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true};
@@ -68,7 +70,7 @@ namespace VideoTunnel {
             var instructions=new Label {Text="V doplňku Video Tunnel otevři Připojení a vlož zkopírovaný údaj.",MaximumSize=new Size(470,0),AutoSize=true};
             stack.Controls.Add(instructions);
             chosen=(string)settings.GetValue("Network","");
-            home.Checked=(int)settings.GetValue("HomeOnly",1)==1; enabled.Checked=(int)settings.GetValue("Enabled",0)==1;
+            home.Checked=(int)settings.GetValue("HomeOnly",1)==1; enabled.Checked=(int)settings.GetValue("Enabled",1)==1;
             var saved=settings.GetValue("Pairing") as byte[];
             if(saved==null) {
                 var bytes=new byte[32]; using(var rng=RandomNumberGenerator.Create())rng.GetBytes(bytes);
@@ -78,14 +80,23 @@ namespace VideoTunnel {
             home.CheckedChanged+=(s,e)=>{settings.SetValue("HomeOnly",home.Checked?1:0);RefreshEncoder();};
             enabled.CheckedChanged+=(s,e)=>{settings.SetValue("Enabled",enabled.Checked?1:0);retry=DateTime.MinValue;RefreshEncoder();};
             copy.Click+=(s,e)=>{if(bound!=null){string code=Convert.ToBase64String(Encoding.ASCII.GetBytes(bound+":"+Port+"|"+secret)); Clipboard.SetText("VT1."+code);}};
-            var menu=new ContextMenuStrip(); menu.Items.Add("Otevřít",null,(s,e)=>{Show();WindowState=FormWindowState.Normal;Activate();});
+            var menu=new ContextMenuStrip(); menu.Items.Add("Otevřít",null,(s,e)=>OpenWindow());
             menu.Items.Add("Povolit / vypnout kódování",null,(s,e)=>enabled.Checked=!enabled.Checked);
             menu.Items.Add("Ukončit",null,(s,e)=>{quitting=true;Close();});
             icon.Icon=SystemIcons.Application;icon.Text="Video Tunnel";icon.ContextMenuStrip=menu;icon.Visible=true;
-            icon.DoubleClick+=(s,e)=>{Show();Activate();};
+            icon.DoubleClick+=(s,e)=>OpenWindow();
             FormClosing+=(s,e)=>{if(!quitting && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();}else{timer.Stop();StopEncoder();icon.Dispose();settings.Dispose();}};
-            timer.Tick+=(s,e)=>RefreshEncoder(); RefreshEncoder();timer.Start();
+            timer.Tick+=(s,e)=>{if(openWindow.WaitOne(0))OpenWindow(); RefreshEncoder();}; RefreshEncoder();timer.Start();
         }
+        protected override void SetVisibleCore(bool value) {
+            if(value && startHidden) {
+                startHidden=false;
+                if(!IsHandleCreated) CreateHandle();
+                value=false;
+            }
+            base.SetVisibleCore(value);
+        }
+        void OpenWindow() { Show();WindowState=FormWindowState.Normal;Activate(); }
         void StopEncoder() {
             bound=null;
             Job.Stop();
@@ -152,11 +163,13 @@ namespace VideoTunnel {
         public static void Stop(){if(handle!=IntPtr.Zero){CloseHandle(handle);handle=IntPtr.Zero;}}
     }
     static class Program {
-        [STAThread] static void Main() {
+        [STAThread] static void Main(string[] args) {
+            bool tray=args.Any(a=>String.Equals(a,"--tray",StringComparison.OrdinalIgnoreCase));
             bool first;
-            using(var mutex=new System.Threading.Mutex(true,@"Local\VideoTunnelTray",out first)) {
-                if(!first)return;
-                Application.EnableVisualStyles();Application.Run(new Window());
+            using(var openWindow=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\VideoTunnelShowWindow"))
+            using(var mutex=new Mutex(true,@"Local\VideoTunnelTray",out first)) {
+                if(!first){if(!tray)openWindow.Set();return;}
+                Application.EnableVisualStyles();Application.Run(new Window(tray,openWindow));
             }
         }
     }
