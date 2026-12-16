@@ -95,6 +95,10 @@ pub struct Sample {
 struct State {
     skip: Option<String>,
     sessions: HashMap<u16, bool>,
+    // Ports still active from the last signed batch. A reused port must not
+    // inherit an older batch, even when the number of transfers stays equal.
+    reported_ports: Vec<u16>,
+    batch_changed: bool,
     generation: u64,
     last_poll: Option<Instant>,
     last_contact: Option<Instant>,
@@ -104,13 +108,19 @@ struct State {
     rates: [u64; 2],
 }
 impl State {
-    // The wire format identifies jobs, but does not map them to our socket ports.
-    // Invalidate the whole set even if a replacement keeps the job count unchanged.
+    // The protocol doesn't associate job IDs with local ports. Keep the last
+    // confirmed batch read-only during a partial turnover, never guess which
+    // individual filename corresponds to the newly opened or closed stream.
     fn changed(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.skip = None;
-        if let Some((_, activity)) = &mut self.activity {
-            activity.videos.clear();
+        self.reported_ports
+            .retain(|p| self.sessions.get(p) == Some(&true));
+        self.batch_changed = !self.reported_ports.is_empty();
+        if !self.batch_changed {
+            if let Some((_, activity)) = &mut self.activity {
+                activity.videos.clear();
+            }
         }
     }
 
@@ -144,6 +154,12 @@ impl State {
             }
         }
         self.last_contact = Some(now);
+        self.batch_changed = false;
+        self.reported_ports = self
+            .sessions
+            .iter()
+            .filter_map(|(&port, &active)| active.then_some(port))
+            .collect();
         self.activity = Some((now, data));
         true
     }
@@ -159,6 +175,8 @@ impl Default for Meter {
             state: Mutex::new(State {
                 skip: None,
                 sessions: HashMap::new(),
+                reported_ports: Vec::new(),
+                batch_changed: false,
                 generation: 0,
                 last_poll: None,
                 last_contact: None,
@@ -175,13 +193,15 @@ impl Default for Meter {
 impl Meter {
     pub fn request_skip(&self, id: String) {
         let mut state = self.state.lock().unwrap();
-        if state.activity.as_ref().is_some_and(|(at, a)| {
-            at.elapsed() < FRESH
-                && a.skip_protocol == 1
-                && a.videos
-                    .iter()
-                    .any(|v| v.can_skip && !v.skipping && v.id == id)
-        }) {
+        if !state.batch_changed
+            && state.activity.as_ref().is_some_and(|(at, a)| {
+                at.elapsed() < FRESH
+                    && a.skip_protocol == 1
+                    && a.videos
+                        .iter()
+                        .any(|v| v.can_skip && !v.skipping && v.id == id)
+            })
+        {
             state.skip = Some(id);
         }
     }
@@ -248,10 +268,11 @@ impl Meter {
         let jobs = s.sessions.values().filter(|v| **v).count();
         let contact = s.last_contact.map(|t| now.duration_since(t));
         let age = s.activity.as_ref().map(|(at, _)| now.duration_since(*at));
-        let stale = age.is_some_and(|d| d >= FRESH);
+        let stale = s.batch_changed || age.is_some_and(|d| d >= FRESH);
         if stale {
             s.skip = None;
             if jobs == 0
+                || (s.batch_changed && age.is_some_and(|d| d >= Duration::from_secs(45)))
                 || !contact.is_some_and(|d| d < CONTACT_LIMIT)
                 || age.is_some_and(|d| d >= SNAPSHOT_LIMIT)
                 || s.activity
@@ -267,7 +288,7 @@ impl Meter {
                 if stale {
                     video.can_skip = false;
                 }
-                if age.is_some_and(|d| d >= Duration::from_secs(10)) {
+                if stale || age.is_some_and(|d| d >= Duration::from_secs(10)) {
                     video.eta = None;
                 }
             }
@@ -478,6 +499,44 @@ mod tests {
         assert!(m.state.lock().unwrap().accept(now, 1, now, snapshot(30.)));
         assert_eq!(m.sample_at(now).activity.unwrap().videos[0].eta, Some(80.));
         (m, now)
+    }
+
+    #[test]
+    fn overlapping_encodes_do_not_blank_the_last_verified_batch() {
+        let (m, now) = running();
+        m.register(84);
+        m.server_log("running ffmpeg.exe [-c:v h264_nvenc next.mp4] (from 127.0.0.1:84)");
+        let partial = m.sample_at(now);
+        assert_eq!(partial.jobs, 2);
+        assert!(partial.activity_stale);
+        let batch = partial.activity.unwrap();
+        assert_eq!(batch.videos[0].position, 30.);
+        assert!(!batch.videos[0].can_skip);
+        assert_eq!(batch.videos[0].eta, None);
+        m.request_skip(batch.videos[0].id.clone());
+        assert!(m.state.lock().unwrap().skip.is_none());
+        let next = now + Duration::from_secs(1);
+        assert!(m.state.lock().unwrap().accept(next, 2, next, snapshot(31.)));
+        assert!(!m.sample_at(next).activity_stale);
+        m.finish(83);
+        assert!(m.sample_at(next).activity_stale);
+        assert_eq!(m.sample_at(next).activity.unwrap().videos.len(), 1);
+        m.register(83);
+        m.server_log("running ffmpeg.exe [-c:v h264_nvenc reused.mp4] (from 127.0.0.1:83)");
+        m.finish(84);
+        assert_eq!(m.sample_at(next).jobs, 1);
+        assert!(m.sample_at(next).activity.unwrap().videos.is_empty());
+    }
+
+    #[test]
+    fn mixed_batch_cannot_outlive_a_short_gap() {
+        let (m, now) = running();
+        m.register(84);
+        m.server_log("running ffmpeg.exe [-c:v libx264 another.mp4] (from 127.0.0.1:84)");
+        assert!(m
+            .sample_at(now + Duration::from_secs(45))
+            .activity
+            .is_none());
     }
 
     #[test]
