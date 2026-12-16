@@ -67,7 +67,7 @@ enum Event {
     Firewall(FirewallEndpoint, FirewallState),
 }
 pub fn app_icon() -> egui::IconData {
-    eframe::icon_data::from_png_bytes(include_bytes!("../../video_tunnel/icon.png"))
+    eframe::icon_data::from_png_bytes(include_bytes!("../icon.png"))
         .expect("bundled icon")
 }
 fn show(ctx: &egui::Context) {

@@ -1,15 +1,21 @@
 # Immich Expander for macOS
 
+[All clients](https://github.com/Jirkas-prog/immich-expander-clients) · [Home Assistant app](https://github.com/Jirkas-prog/home-assistant-addons/tree/main/video_tunnel) · [Releases](https://github.com/Jirkas-prog/immich-expander-clients/releases) · [Download 0.9.3](https://github.com/Jirkas-prog/home-assistant-addons/releases/download/immich-expander-desktop-v0.9.3/Immich-Expander-0.9.3-macOS.zip)
+
 This terminal client uses CPU H.264 (libx264) on Apple Silicon and Intel Macs.
 It requires Python 3.10 or later and a trusted private IPv4 LAN shared with Home Assistant.
 It runs as your user, with no background installation. VideoToolbox is not used.
+
+![macOS client illustration](../docs/macos.webp)
+
+*Illustration with sample data.*
 
 ## Get started
 
 Extract the full companion ZIP, open Terminal in the directory containing
 `expander_macos.py`, and substitute your Home Assistant's LAN address below.
-When using the source repository, open `video_tunnel_macos` and keep its sibling
-`video_tunnel_linux` in place.
+When using the source repository, open `macos` and keep its sibling
+`linux` in place.
 
 ```sh
 python3 expander_macos.py setup --assistant 10.0.0.10

@@ -603,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires Python and the companion add-on sources"]
+    #[ignore = "requires Python and the bundled protocol reference"]
     fn receive_activity_from_paired_addon() {
         use std::{net::TcpListener, process::Command, thread};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -634,7 +634,7 @@ assert r["skipJob"] == summary["videos"][0]["id"]
             let status = Command::new("python")
                 .args(["-c", code, &addr])
                 .current_dir(
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../video_tunnel"),
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/reference"),
                 )
                 .status()
                 .unwrap();

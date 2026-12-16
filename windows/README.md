@@ -1,6 +1,12 @@
 # Immich Expander for Windows
 
+[All clients](https://github.com/Jirkas-prog/immich-expander-clients) · [Home Assistant app](https://github.com/Jirkas-prog/home-assistant-addons/tree/main/video_tunnel) · [Releases](https://github.com/Jirkas-prog/immich-expander-clients/releases)
+
 Immich Expander 0.9.3 runs in the notification area on Windows 10/11 x64. Home Assistant assigns videos by priority and available capacity. This PC decides when to accept work and which GPU or CPU encoder to use. Immich controls the output codec, resolution and bitrate.
+
+![Windows client illustration](../docs/windows.webp)
+
+*Illustration with sample data.*
 
 ## Install
 

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import expander
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "video_tunnel"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests" / "reference"))
 import monitor
 
 

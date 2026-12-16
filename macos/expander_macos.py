@@ -15,7 +15,7 @@ import urllib.request
 import zipfile
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE if (HERE / "expander.py").is_file() else HERE.parent / "video_tunnel_linux"))
+sys.path.insert(0, str(HERE if (HERE / "expander.py").is_file() else HERE.parent / "linux"))
 import expander
 
 SHA256 = {
