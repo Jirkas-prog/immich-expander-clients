@@ -15,6 +15,30 @@
       "entryPoint": "Immich-Expander-0.10.0-Windows-x64-Setup.exe",
       "iconUrl": "https://raw.githubusercontent.com/Jirkas-prog/immich-expander-clients/main/store/immich-windows/icon.png",
       "screenshotUrl": "https://raw.githubusercontent.com/Jirkas-prog/immich-expander-clients/main/store/immich-windows/preview.jpg"
+    },
+    {
+      "id": "immich-linux",
+      "name": "Immich Expander pro Linux",
+      "category": "linux",
+      "version": "0.10.0",
+      "kind": "link",
+      "description": "Převod videa z Immichu na počítači s Linuxem. Stáhněte balíček pro Linux a propojte klienta se serverem v Home Assistantu.",
+      "repository": "https://github.com/Jirkas-prog/immich-expander-clients",
+      "installUrl": "https://github.com/Jirkas-prog/immich-expander-clients/releases/tag/immich-expander-desktop-v0.10.0",
+      "iconUrl": "https://raw.githubusercontent.com/Jirkas-prog/immich-expander-clients/main/store/immich-linux/icon.png",
+      "screenshotUrl": "https://raw.githubusercontent.com/Jirkas-prog/immich-expander-clients/main/store/immich-linux/preview.jpg"
+    },
+    {
+      "id": "immich-macos",
+      "name": "Immich Expander pro Mac",
+      "category": "macos",
+      "version": "0.10.0",
+      "kind": "link",
+      "description": "Převod videa z Immichu na Macu. Vyberte balíček pro macOS a propojte klienta s doplňkem v Home Assistantu.",
+      "repository": "https://github.com/Jirkas-prog/immich-expander-clients",
+      "installUrl": "https://github.com/Jirkas-prog/immich-expander-clients/releases/tag/immich-expander-desktop-v0.10.0",
+      "iconUrl": "https://raw.githubusercontent.com/Jirkas-prog/immich-expander-clients/main/store/immich-macos/icon.png",
+      "screenshotUrl": "https://raw.githubusercontent.com/Jirkas-prog/immich-expander-clients/main/store/immich-macos/preview.jpg"
     }
   ]
 }
