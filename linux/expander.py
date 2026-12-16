@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Immich Expander terminal companion for Linux."""
+"""Immich Expander terminal companion for Linux and macOS."""
 import argparse
 import asyncio
 import base64
@@ -20,7 +20,7 @@ STATE = Path("/var/lib/immich-expander")
 RUN = Path("/run/immich-expander")
 BIN = Path("/opt/immich-expander-linux/encoder")
 LAN = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
-CODECS = {"vaapi": "h264_vaapi", "x264": "libx264"}
+CODECS = {"vaapi": "h264_vaapi", "nvenc": "h264_nvenc", "x264": "libx264"}
 
 
 def lan(value):
@@ -72,14 +72,16 @@ def key():
     return secret
 
 
-def probe(codec):
+def probe(codec, *, directory=None, prefix=()):
+    if directory is None:
+        directory = BIN
     args = ["-nostdin", "-hide_banner", "-loglevel", "error"]
     if codec == "vaapi":
         args += ["-vaapi_device", "/dev/dri/renderD128"]
     args += ["-f", "lavfi", "-i", "color=size=320x180:rate=5", "-frames:v", "5"]
     if codec == "vaapi":
         args += ["-vf", "format=nv12,hwupload"]
-    subprocess.run([BIN / "ffmpeg", *args, "-threads", "1", "-c:v", CODECS[codec],
+    subprocess.run([*prefix, directory / "ffmpeg", *args, "-threads", "1", "-c:v", CODECS[codec],
                     "-f", "null", "-"], stdin=subprocess.DEVNULL, check=True, timeout=20)
 
 

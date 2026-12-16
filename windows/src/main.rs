@@ -1,8 +1,11 @@
 #![windows_subsystem = "windows"]
 mod encoder;
 mod firewall;
+mod governor;
+mod hardware;
 mod instance;
 mod network;
+mod routing;
 mod settings;
 mod telemetry;
 mod ui;
@@ -24,6 +27,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("Immich Expander Desktop {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    if has("--hardware") || has("--hardware-check") {
+        let devices = hardware::detect(&dir)?;
+        println!("{}", serde_json::to_string_pretty(&devices)?);
+        if has("--hardware-check") {
+            for dev in &devices.devices {
+                for codec in routing::Codec::ALL {
+                    if codec.supports(dev) {
+                        routing::check_device(&dir, dev, codec)?;
+                        println!("{} · {} OK", dev.name, codec.label());
+                    }
+                }
+            }
+        }
+        return Ok(());
+    }
     if has("--diagnose") {
         let cfg = Settings::load()?;
         let nets = network::discover()?;
@@ -31,15 +49,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let key_ok = settings::secret()?.len() == 44;
         println!(
             "{}",
-            serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"enabled":cfg.enabled,"homeOnly":cfg.home_only,"mode":format!("{mode:?}"),"endpoint":address.map(|a|format!("{a}:{}",cfg.port)),"selectedProfiles":nets.lans.len(),"atHomeOrAllowed":route.is_some(),"autostart":settings::autostart()?,"pairingReadable":key_ok})
+            serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"enabled":cfg.enabled,"maxJobs":cfg.max_jobs,"drain":cfg.drain,"limits":cfg.performance.limits,"homeOnly":cfg.home_only,"mode":format!("{mode:?}"),"endpoint":address.map(|a|format!("{a}:{}",cfg.port)),"selectedProfiles":nets.lans.len(),"atHomeOrAllowed":route.is_some(),"autostart":settings::autostart()?,"pairingReadable":key_ok})
         );
         return Ok(());
     }
     if has("--gpu-check") {
-        if !encoder::test_gpu(&dir)? {
-            return Err(io::Error::other("H.264 NVENC test failed").into());
-        }
-        println!("H.264 NVENC: OK");
+        let inv = hardware::detect(&dir)?;
+        let cfg = Settings::load()?;
+        let dev = routing::resolve(&inv, routing::Codec::H264, &cfg.performance.encoders[0])
+            .ok_or_else(|| io::Error::other("Selected H.264 encoder unavailable"))?;
+        routing::check_device(&dir, dev, routing::Codec::H264)?;
+        println!("H.264 · {} OK", dev.name);
         return Ok(());
     }
     let request = if has("--quit") {
@@ -62,7 +82,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Immich Expander")
-            .with_inner_size([790., 670.])
+            .with_inner_size([900., 745.])
             .with_min_inner_size([450., 390.])
             .with_icon(ui::app_icon())
             .with_visible(!hidden),
@@ -80,6 +100,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 fn main() {
+    // ffmpeg-over-ip invokes its sibling ffmpeg.exe with pipes and an authenticated
+    // file-I/O session. Handle that path before interpreting any desktop options.
+    if std::env::current_exe().ok().is_some_and(|p| {
+        p.file_name()
+            .is_some_and(|f| f.eq_ignore_ascii_case("ffmpeg.exe"))
+    }) {
+        let code = routing::launch().unwrap_or_else(|error| {
+            eprintln!("Immich Expander: {error}");
+            1
+        });
+        std::process::exit(code);
+    }
     if let Err(e) = run() {
         let text = e.to_string();
         eprintln!("{text}");

@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 $Destination = [IO.Path]::GetFullPath($Destination)
 $exe = Join-Path $Destination 'VideoTunnel.exe'
 $serverArchiveHash = '4462fd7c7fa6add03d01d6a79c362daabbb404a376d6eee630430c8bb67d5748'
-$names = @('ffmpeg-over-ip-server.exe','ffmpeg.exe','ffprobe.exe','LICENSE','LICENSE.ffmpeg','VideoTunnel.exe')
+$names = @('ffmpeg-over-ip-server.exe','ffmpeg-real.exe','ffmpeg.exe','ffprobe.exe','LICENSE','LICENSE.ffmpeg','VideoTunnel.exe')
 $work = Join-Path ([IO.Path]::GetTempPath()) ('immich-expander-' + [guid]::NewGuid())
 $staged = Join-Path $work 'staged'
 $backup = Join-Path $work 'previous'
@@ -44,6 +44,8 @@ try {
     }
     if ((Get-FileHash -LiteralPath $EncoderArchive).Hash -ne $serverArchiveHash) { throw 'Encoder archive checksum mismatch.' }
     Expand-Archive -LiteralPath $EncoderArchive -DestinationPath $staged
+    Rename-Item -LiteralPath (Join-Path $staged 'ffmpeg.exe') -NewName 'ffmpeg-real.exe'
+    Copy-Item -LiteralPath $binary -Destination (Join-Path $staged 'ffmpeg.exe')
     Copy-Item -LiteralPath $binary -Destination (Join-Path $staged 'VideoTunnel.exe')
     foreach ($name in $names) {
         if (!(Test-Path -LiteralPath (Join-Path $staged $name) -PathType Leaf)) { throw "Missing file: $name" }
@@ -71,7 +73,7 @@ try {
     $tray = @(Get-Process -Name VideoTunnel -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId -and $_.Path -eq $exe })
     if ($tray.Count) {
         $server = @(Get-Process -Name ffmpeg-over-ip-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $Destination 'ffmpeg-over-ip-server.exe') -and $_.SessionId -eq $sessionId })
-        $encoding = @(Get-Process -Name ffmpeg,ffprobe -ErrorAction SilentlyContinue | Where-Object { $_.Path -in @((Join-Path $Destination 'ffmpeg.exe'),(Join-Path $Destination 'ffprobe.exe')) -and $_.SessionId -eq $sessionId })
+        $encoding = @(Get-Process -Name ffmpeg,ffmpeg-real,ffprobe -ErrorAction SilentlyContinue | Where-Object { $_.Path -and (Split-Path $_.Path) -eq $Destination -and $_.SessionId -eq $sessionId })
         $owners = @($tray | ForEach-Object Id) + @($server | ForEach-Object Id)
         $established = @(Get-NetTCPConnection -ErrorAction Stop | Where-Object { $_.State -eq 'Established' -and $_.OwningProcess -in $owners })
         if ($encoding.Count -or $established.Count) { throw 'An encoder connection is active. Run setup again when this video finishes.' }

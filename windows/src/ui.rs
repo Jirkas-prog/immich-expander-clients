@@ -1,11 +1,13 @@
+mod performance;
+mod setup;
 use crate::telemetry::Activity;
 use crate::{
-    encoder::test_gpu,
     firewall::{
         self, Action as FirewallAction, Endpoint as FirewallEndpoint, State as FirewallState,
     },
     instance::{Instance, Signal},
     network::Mode,
+    routing::{self, Codec},
     settings::{self, Settings},
     worker::{Command, Status, Worker},
 };
@@ -42,18 +44,24 @@ fn tr(cs: bool, words: Pair) -> &'static str {
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Setup,
     Encoder,
     Pairing,
     Network,
     Settings,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    Hardware,
+    Limits,
+    General,
+}
 enum Event {
     Open,
     Toggle,
     Quit,
     Trial(bool),
-    Gpu(bool),
+    Gpu(Result<(), String>),
     Firewall(FirewallEndpoint, FirewallState),
 }
 pub fn app_icon() -> egui::IconData {
@@ -97,8 +105,9 @@ impl AppWindow {
     }
 }
 fn send_ui(tx: &Sender<Event>, ctx: &egui::Context, window: AppWindow, event: Event) {
+    let reveal = matches!(event, Event::Open | Event::Quit);
     let _ = tx.send(event);
-    if matches!(event, Event::Open | Event::Quit) {
+    if reveal {
         // A hidden viewport may not receive another frame to service an egui visibility command.
         window.reveal();
     }
@@ -188,12 +197,14 @@ pub struct Desktop {
     tx: Sender<Event>,
     running: Arc<AtomicBool>,
     page: Page,
+    setup: setup::Wizard,
+    section: Section,
     first: bool,
     hidden: bool,
     startup_frame: bool,
     quitting: bool,
     auto: bool,
-    gpu: Option<bool>,
+    gpu: Option<Result<(), String>>,
     gpu_busy: bool,
     firewall_busy: bool,
     firewall_result: Option<(FirewallEndpoint, FirewallState)>,
@@ -267,7 +278,13 @@ impl Desktop {
             rx,
             tx,
             running,
-            page: Page::Encoder,
+            page: if cfg.setup_pending {
+                Page::Setup
+            } else {
+                Page::Encoder
+            },
+            setup: setup::Wizard::new(&cfg),
+            section: Section::Hardware,
             first: cfg.language.is_empty(),
             hidden,
             startup_frame: true,
@@ -292,7 +309,10 @@ impl Desktop {
         self.tray
             .labels(cfg.language == "cs", cfg.enabled && !cfg.drain);
         self.draft.enabled = cfg.enabled;
+        self.draft.setup_pending = cfg.setup_pending;
         self.draft.drain = cfg.drain;
+        self.draft.performance = cfg.performance.clone();
+        self.draft.max_jobs = cfg.max_jobs;
         self.draft.language = cfg.language.clone();
         self.cfg = cfg.clone();
         let _ = self.worker.tx.send(Command::Apply(cfg));
@@ -315,8 +335,25 @@ impl Desktop {
     fn status_text(&self, s: &Status) -> &'static str {
         tr(
             self.cs(),
-            if s.error.is_some() {
+            if s.error.is_some()
+                || s.missing_encoder
+                || (s.inventory.is_none() && s.scan_error.is_some())
+            {
                 ("Encoder needs attention", "Kodér vyžaduje kontrolu")
+            } else if s.scanning && s.inventory.is_none() {
+                ("Testing available encoders", "Ověřuji dostupné kodéry")
+            } else if s.waiting && s.traffic.jobs > 0 && s.report.paused {
+                (
+                    "Paused while you use this PC",
+                    "Pozastaveno při práci na PC",
+                )
+            } else if s.waiting && s.traffic.jobs == 0 && !self.cfg.drain {
+                ("Waiting for inactivity", "Čeká na nečinnost")
+            } else if s.waiting && s.traffic.jobs > 0 {
+                (
+                    "Finishing active transfers",
+                    "Dokončují se rozpracované převody",
+                )
             } else if let Some((local, remote, count)) = s.admission.filter(|(l, r, _)| *l || *r) {
                 match (count, local, remote) {
                     (0, _, _) => (
@@ -343,7 +380,7 @@ impl Desktop {
             },
         )
     }
-    fn encoder(&mut self, ui: &mut Ui, ctx: &egui::Context, s: &Status) {
+    fn encoder(&mut self, ui: &mut Ui, s: &Status) {
         let cs = self.cs();
         heading(
             ui,
@@ -351,8 +388,8 @@ impl Desktop {
             tr(
                 cs,
                 (
-                    "This computer processes H.264 video for Immich using NVIDIA NVENC.",
-                    "Tento počítač převádí videa pro Immich do H.264 pomocí NVIDIA NVENC.",
+                    "Immich controls the resolution and bitrate. This PC decides when and where to encode.",
+                    "Rozlišení a datový tok nastavuješ v Immichu. Tady volíš kodér a podmínky pro převod.",
                 ),
             ),
         );
@@ -364,6 +401,7 @@ impl Desktop {
             if let Some(error) = &s.error {
                 ui.label(error);
             }
+            self.encoder_summary(ui, s);
             if s.trial_left > 0 {
                 ui.colored_label(
                     GOOD,
@@ -489,54 +527,19 @@ impl Desktop {
         card(ui, |ui| {
             video_activity(ui, cs, s.traffic.activity.as_ref(), &self.worker.tx)
         });
-        card(ui, |ui| {
-            ui.label(RichText::new("NVIDIA NVENC").strong().size(19.));
-            ui.colored_label(DIM,tr(cs,("Encode five test frames on the GPU. Resolution and bitrate for library videos are set in Immich.","Test zakóduje na GPU pět snímků. Rozlišení a datový tok videí z galerie nastavuješ v Immichu.")));
-            if ui
-                .add_enabled(
-                    !self.gpu_busy,
-                    egui::Button::new(tr(cs, ("Test GPU encoder", "Otestovat kodér GPU"))),
-                )
-                .clicked()
-            {
-                self.gpu_busy = true;
-                self.gpu = None;
-                let dir = self.dir.clone();
-                let tx = self.tx.clone();
-                let ctx = ctx.clone();
-                let window = self.window;
-                thread::spawn(move || {
-                    send_ui(
-                        &tx,
-                        &ctx,
-                        window,
-                        Event::Gpu(test_gpu(&dir).unwrap_or(false)),
-                    )
-                });
-            }
-            if self.gpu_busy {
-                ui.spinner();
-            }
-            if let Some(ok) = self.gpu {
-                ui.colored_label(
-                    if ok { GOOD } else { ACC },
-                    tr(
-                        cs,
-                        if ok {
-                            (
-                                "H.264 encoding succeeded",
-                                "Kódování H.264 proběhlo úspěšně",
-                            )
-                        } else {
-                            (
-                                "Test failed. Check the NVIDIA driver and FFmpeg installation.",
-                                "Test selhal. Zkontroluj ovladač NVIDIA a instalaci FFmpeg.",
-                            )
-                        },
-                    ),
-                );
-            }
-        });
+        if ui
+            .link(tr(
+                cs,
+                (
+                    "Hardware & performance settings",
+                    "Nastavení hardwaru a výkonu",
+                ),
+            ))
+            .clicked()
+        {
+            self.page = Page::Settings;
+            self.section = Section::Hardware;
+        }
     }
     fn pairing(&mut self, ui: &mut Ui, ctx: &egui::Context, s: &Status) {
         let cs = self.cs();
@@ -566,7 +569,7 @@ impl Desktop {
             if !self.cfg.peer.is_empty() {
                 row(
                     ui,
-                    tr(cs, ("Allowed Raspberry Pi", "Povolené Raspberry Pi")),
+                    tr(cs, ("Allowed Home Assistant", "Povolený Home Assistant")),
                     &self.cfg.peer,
                 );
             }
@@ -699,8 +702,8 @@ impl Desktop {
             ui.label(tr(
                 cs,
                 (
-                    "Raspberry Pi Tailscale IPv4 (leave empty for LAN)",
-                    "Tailscale IPv4 Raspberry Pi (pro LAN ponech prázdné)",
+                    "Home Assistant Tailscale IPv4 (leave empty for LAN)",
+                    "Tailscale IPv4 Home Assistantu (pro LAN ponech prázdné)",
                 ),
             ));
             ui.text_edit_singleline(&mut self.draft.peer);
@@ -708,8 +711,8 @@ impl Desktop {
                 ui.label(tr(
                     cs,
                     (
-                        "Raspberry Pi LAN IPv4 for Windows Firewall",
-                        "LAN IPv4 Raspberry Pi pro Windows Firewall",
+                        "Home Assistant LAN IPv4 for incoming connections",
+                        "LAN IPv4 Home Assistantu pro příchozí spojení",
                     ),
                 ));
                 ui.text_edit_singleline(&mut self.draft.firewall_lan_peer);
@@ -731,8 +734,8 @@ impl Desktop {
                     self.feedback = tr(
                         cs,
                         (
-                            "Check the Pi addresses, gateway MAC and port (1024–65535).",
-                            "Zkontroluj adresy Raspberry, MAC brány a port (1024–65535).",
+                            "Check the Home Assistant addresses, gateway MAC and port (1024–65535).",
+                            "Zkontroluj adresy Home Assistantu, MAC brány a port (1024–65535).",
                         ),
                     )
                     .into();
@@ -767,7 +770,7 @@ impl Desktop {
         {
             let _ = self.worker.tx.send(Command::Trial(!active));
         }
-        ui.colored_label(DIM,tr(cs,("Temporary access works away from home for the configured Tailscale peer and expires automatically.","Dočasný přístup funguje i mimo domov pouze pro nastavené Raspberry přes Tailscale a sám vyprší.")));
+        ui.colored_label(DIM,tr(cs,("Temporary access works away from home for the configured Tailscale peer and expires automatically.","Dočasný přístup funguje i mimo domov pouze pro nastavený Home Assistant přes Tailscale a sám vyprší.")));
     }
     fn firewall_request(&mut self, ui: &Ui, target: FirewallEndpoint, action: FirewallAction) {
         self.firewall_busy = true;
@@ -807,13 +810,13 @@ impl Desktop {
             if let (Some(peer), Some(local)) = (target.peer, target.local) {
                 ui.monospace(format!("{peer} → {local}  ·  TCP {}", target.port));
             } else {
-                ui.label(tr(cs,("Save the Pi address and connect this computer to the network to open the port.","Pro otevření portu ulož adresu Raspberry a připoj počítač k síti.")));
+                ui.label(tr(cs,("Save the Home Assistant address and connect this computer to the network to open the port.","Pro otevření portu ulož adresu Home Assistantu a připoj počítač k síti.")));
             }
             ui.colored_label(DIM,tr(cs,("The rule applies to this app on private networks and stays in effect after restart. Windows asks for administrator approval when you change it.","Pravidlo platí pro tuto aplikaci na soukromých sítích a zůstane uložené po restartu. Změnu potvrdíš jako správce Windows.")));
             let message = match state {
                 Some(FirewallState::Open) => (
-                    "Access allowed for the paired Pi",
-                    "Přístup pro spárované Raspberry je povolen",
+                    "Access allowed for Home Assistant",
+                    "Přístup pro Home Assistant je povolen",
                 ),
                 Some(FirewallState::Closed) => (
                     "Port blocked for this app",
@@ -863,7 +866,7 @@ impl Desktop {
                         can_open,
                         egui::Button::new(tr(
                             cs,
-                            ("Open for Raspberry Pi", "Otevřít pro Raspberry Pi"),
+                            ("Open for Home Assistant", "Otevřít pro Home Assistant"),
                         )),
                     )
                     .clicked()
@@ -894,19 +897,8 @@ impl Desktop {
             });
         });
     }
-    fn preferences(&mut self, ui: &mut Ui) {
+    fn general(&mut self, ui: &mut Ui) {
         let cs = self.cs();
-        heading(
-            ui,
-            tr(cs, ("App settings", "Nastavení aplikace")),
-            tr(
-                cs,
-                (
-                    "Preferences for this Windows account.",
-                    "Předvolby pro tento účet Windows.",
-                ),
-            ),
-        );
         card(ui, |ui| {
             ui.label(
                 RichText::new(tr(cs, ("Language", "Jazyk")))
@@ -1398,7 +1390,8 @@ impl eframe::App for Desktop {
                             (Page::Encoder, ("Encoder", "Kodér")),
                             (Page::Pairing, ("Pairing", "Párování")),
                             (Page::Network, ("Network", "Síť")),
-                            (Page::Settings, ("App settings", "Nastavení aplikace")),
+                            (Page::Settings, ("Settings", "Nastavení")),
+                            (Page::Setup, ("Setup guide", "Průvodce")),
                         ] {
                             let active = self.page == page;
                             let text = RichText::new(tr(cs, label))
@@ -1430,7 +1423,7 @@ impl eframe::App for Desktop {
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
-                    .id_salt(self.page as u8)
+                    .id_salt((self.page as u8, self.section as u8, self.setup.step as u8))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if self.first {
@@ -1445,10 +1438,11 @@ impl eframe::App for Desktop {
                             });
                         } else {
                             match self.page {
-                                Page::Encoder => self.encoder(ui, ctx, &s),
+                                Page::Setup => self.setup_guide(ui, &s),
+                                Page::Encoder => self.encoder(ui, &s),
                                 Page::Pairing => self.pairing(ui, ctx, &s),
                                 Page::Network => self.network(ui, &s),
-                                Page::Settings => self.preferences(ui),
+                                Page::Settings => self.preferences(ui, &s),
                             }
                         }
                         if !self.feedback.is_empty() {

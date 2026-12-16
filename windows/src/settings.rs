@@ -1,3 +1,4 @@
+use crate::{governor::Limits, hardware::Inventory};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::{io, net::Ipv4Addr, path::Path};
@@ -8,8 +9,53 @@ const KEY: &str = r"Software\VideoTunnel";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const ENTRY: &str = "Immich Expander";
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Performance {
+    pub limits: Limits,
+    pub encoders: [String; 3],
+    pub extra_h264: String,
+    pub finish_on_input: bool,
+}
+
+impl Performance {
+    pub fn valid(&self) -> bool {
+        let l = self.limits;
+        (1..=100).contains(&l.cpu_percent)
+            && (1..=100).contains(&l.gpu_percent)
+            && l.max_cores <= 1024
+            && l.idle_seconds <= 86400
+            && self
+                .encoders
+                .iter()
+                .chain([&self.extra_h264])
+                .all(|s| s.len() <= 256)
+    }
+
+    pub fn waiting(&self, idle_seconds: u32) -> bool {
+        self.limits.idle_seconds > idle_seconds
+    }
+}
+
+// One atomic registry value shared with newly launched FFmpeg processes.
+pub fn store_hardware(inventory: &Inventory) -> io::Result<()> {
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(KEY)?;
+    key.set_value("DetectedDevices", &serde_json::to_string(inventory)?)
+}
+
+pub fn hardware() -> io::Result<Inventory> {
+    let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey(KEY)?;
+    let raw: String = key.get_value("DetectedDevices")?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Settings {
+    // Absent in older installations: upgrades must not restart setup.
+    #[serde(default)]
+    pub setup_pending: bool,
+    #[serde(default)]
+    pub performance: Performance,
     #[serde(default = "default_limit")]
     pub max_jobs: usize,
     pub enabled: bool,
@@ -30,7 +76,9 @@ fn default_limit() -> usize {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            max_jobs: default_limit(),
+            performance: Performance::default(),
+            setup_pending: true,
+            max_jobs: 1,
             enabled: true,
             drain: false,
             home_only: true,
@@ -54,6 +102,7 @@ pub fn mac(value: &str) -> Option<String> {
 impl Settings {
     pub fn valid(&self) -> bool {
         (1..=8).contains(&self.max_jobs)
+            && self.performance.valid()
             && self.port >= 1024
             && (self.firewall_lan_peer.is_empty()
                 || self
@@ -75,7 +124,13 @@ impl Settings {
                 Ok(v)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let legacy = key.get_raw_value("Pairing").is_ok()
+                    && ["Enabled", "HomeOnly", "PeerIPv4", "Network", "HomeGateway"]
+                        .iter()
+                        .any(|name| key.get_raw_value(name).is_ok());
                 let v = Self {
+                    setup_pending: !legacy,
+                    max_jobs: if legacy { default_limit() } else { 1 },
                     enabled: key.get_value::<u32, _>("Enabled").unwrap_or(1) != 0,
                     home_only: key.get_value::<u32, _>("HomeOnly").unwrap_or(1) != 0,
                     peer: key.get_value("PeerIPv4").unwrap_or_default(),
@@ -204,6 +259,32 @@ pub fn pair_code(address: Ipv4Addr, settings: &Settings, key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_computer_has_no_network_or_device_binding() {
+        let fresh = Settings::default();
+        assert!(fresh.setup_pending && fresh.home_only);
+        assert!(fresh.network.is_empty() && fresh.peer.is_empty() && fresh.gateway.is_empty());
+        assert!(fresh.performance.encoders.iter().all(String::is_empty));
+        assert_eq!(fresh.max_jobs, 1);
+        assert!(fresh.valid());
+    }
+    #[test]
+    fn existing_settings_keep_their_limits_and_activity_policy() {
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("performance");
+        old.as_object_mut().unwrap().remove("setup_pending");
+        old["max_jobs"] = 4.into();
+        let mut cfg: Settings = serde_json::from_value(old).unwrap();
+        assert_eq!(cfg.max_jobs, 4);
+        assert!(!cfg.setup_pending);
+        assert_eq!(cfg.performance.limits.cpu_percent, 100);
+        assert!(!cfg.performance.waiting(0));
+        cfg.performance.limits.idle_seconds = 60;
+        assert!(cfg.performance.waiting(59));
+        assert!(!cfg.performance.waiting(60));
+        cfg.performance.limits.gpu_percent = 101;
+        assert!(!cfg.valid());
+    }
     #[test]
     fn user_secret_roundtrip() {
         let data = [73u8; 32];

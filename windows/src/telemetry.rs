@@ -144,10 +144,12 @@ impl Meter {
         };
         let running = if (event.contains("running ffmpeg [")
             || event.contains("running ffmpeg.exe ["))
-            && event
-                .split_ascii_whitespace()
-                .any(|v| v == "h264_nvenc" || v == "h264_nvenc]")
-        {
+            && event.split_ascii_whitespace().any(|v| {
+                matches!(
+                    v.trim_end_matches(']'),
+                    "h264_nvenc" | "hevc_nvenc" | "av1_nvenc" | "libx264" | "libx265" | "libsvtav1"
+                )
+            }) {
             true
         } else if event.contains("process exited with code ") {
             false

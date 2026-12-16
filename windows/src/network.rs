@@ -70,7 +70,11 @@ pub fn decide(s: &Settings, n: &Networks, trial: bool) -> (Option<Ipv4Addr>, Opt
     let route = if mode == Mode::Ready {
         address.map(|a| Route {
             address: a,
-            peer: s.peer.parse().ok(),
+            peer: if tail {
+                s.peer.parse().ok()
+            } else {
+                s.firewall_lan_peer.parse().ok()
+            },
             prefix: lan.map_or(32, |l| l.prefix),
             port: s.port,
         })
@@ -153,7 +157,9 @@ fn gateway_mac(gate: Ipv4Addr, src: Ipv4Addr) -> Option<String> {
     Some(data.iter().map(|b| format!("{b:02X}")).collect())
 }
 pub fn discover() -> io::Result<Networks> {
-    let names = network_names().map_err(io::Error::other)?;
+    // Tailscale can remain available even if Network List Manager is stopped.
+    // Never invent a trusted LAN profile for an unidentified adapter.
+    let names = network_names().unwrap_or_default();
     let mut size = 16 * 1024u32;
     loop {
         let mut buffer = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
@@ -271,5 +277,9 @@ mod tests {
         let r = decide(&s, &n, false).1.unwrap();
         assert!(r.accepts("192.168.1.3".parse().unwrap()));
         assert!(!r.accepts("192.168.2.3".parse().unwrap()));
+        s.firewall_lan_peer = "192.168.1.3".into();
+        let endpoint = decide(&s, &n, false).1.unwrap();
+        assert!(endpoint.accepts("192.168.1.3".parse().unwrap()));
+        assert!(!endpoint.accepts("192.168.1.4".parse().unwrap()));
     }
 }

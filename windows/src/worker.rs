@@ -1,7 +1,10 @@
 use crate::{
-    encoder::{test_gpu, Backend, Endpoint},
+    encoder::{Backend, Endpoint},
+    governor::{self, Report},
+    hardware::{self, Inventory},
     network::{decide, discover, Mode, Networks, Route},
-    settings::Settings,
+    routing::{resolve, Codec},
+    settings::{self, Settings},
     telemetry::Sample,
 };
 use std::{
@@ -17,6 +20,12 @@ use std::{
 
 #[derive(Clone, Debug)]
 pub struct Status {
+    pub inventory: Option<Arc<Inventory>>,
+    pub scanning: bool,
+    pub scan_error: Option<String>,
+    pub report: Report,
+    pub waiting: bool,
+    pub missing_encoder: bool,
     pub nets: Networks,
     pub address: Option<Ipv4Addr>,
     pub mode: Mode,
@@ -29,6 +38,12 @@ pub struct Status {
 impl Default for Status {
     fn default() -> Self {
         Self {
+            inventory: None,
+            scanning: false,
+            scan_error: None,
+            report: Report::default(),
+            waiting: false,
+            missing_encoder: false,
             nets: Networks::default(),
             address: None,
             mode: Mode::NoLan,
@@ -41,6 +56,7 @@ impl Default for Status {
     }
 }
 pub enum Command {
+    Scan,
     Skip(String),
     Apply(Settings),
     Trial(bool),
@@ -81,11 +97,59 @@ fn run(
 ) {
     let mut endpoint: Option<Endpoint> = None;
     let mut backend: Option<Backend> = None;
-    let mut gpu_ok = false;
+    let scan = || {
+        let dir = dir.clone();
+        thread::spawn(move || hardware::detect(&dir))
+    };
+    let mut pending = Some(scan());
+    let mut inventory = None::<Arc<Inventory>>;
+    let mut scan_error = None;
     let mut trial = None::<Instant>;
     let mut failed = None::<(Route, Instant, String)>;
     loop {
-        let mut status = Status::default();
+        if pending.as_ref().is_some_and(|job| job.is_finished()) {
+            let result = pending
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or_else(|_| Err(std::io::Error::other("Device detection stopped")))
+                .and_then(|devices| {
+                    settings::store_hardware(&devices)?;
+                    Ok(devices)
+                });
+            match result {
+                Ok(devices) => {
+                    inventory = Some(Arc::new(devices));
+                    scan_error = None;
+                }
+                Err(e) => scan_error = Some(e.to_string()),
+            }
+        }
+        let perf = &cfg.performance;
+        let missing_encoder = inventory.as_ref().is_some_and(|inv| {
+            resolve(inv, Codec::H264, &perf.encoders[0]).is_none()
+                || (cfg.max_jobs > 1
+                    && !perf.extra_h264.is_empty()
+                    && resolve(inv, Codec::H264, &perf.extra_h264).is_none())
+        });
+        let unavailable = inventory.is_none() || missing_encoder;
+        let mut limits = perf.limits;
+        if perf.finish_on_input {
+            limits.idle_seconds = 0;
+        }
+        let idle_seconds = governor::idle_seconds();
+        let mut status = Status {
+            inventory: inventory.clone(),
+            scanning: pending.is_some(),
+            scan_error: scan_error.clone(),
+            missing_encoder,
+            waiting: cfg.enabled && perf.waiting(idle_seconds),
+            report: Report {
+                idle_seconds,
+                ..Report::default()
+            },
+            ..Status::default()
+        };
         match discover() {
             Ok(nets) => {
                 let now = Instant::now();
@@ -122,7 +186,11 @@ fn run(
                         }
                     }
                     if let Some(ep) = endpoint.as_mut() {
-                        status.admission = Some(ep.local_policy(cfg.drain, cfg.max_jobs));
+                        status.admission = Some(ep.local_policy(
+                            cfg.drain || unavailable,
+                            cfg.max_jobs,
+                            perf.limits.idle_seconds,
+                        ));
                         if route.is_none() {
                             ep.set_backend(None);
                             backend = None;
@@ -134,21 +202,17 @@ fn run(
                                 failed = Some((allowed, now, "Encoder stopped".into()));
                             }
                             if backend.is_none()
+                                && !unavailable
                                 && failed.as_ref().is_none_or(|(_, at, _)| {
                                     at.elapsed() >= Duration::from_secs(15)
                                 })
                             {
-                                let start = (|| {
-                                    if !gpu_ok {
-                                        gpu_ok = test_gpu(&dir)?;
-                                        if !gpu_ok {
-                                            return Err(std::io::Error::other(
-                                                "H.264 NVENC test failed",
-                                            ));
-                                        }
-                                    }
-                                    Backend::start(&dir, key, ep.meter.clone())
-                                })();
+                                let start = Backend::start(&dir, key, ep.meter.clone()).and_then(
+                                    |mut b| {
+                                        b.governor.configure(limits)?;
+                                        Ok(b)
+                                    },
+                                );
                                 match start {
                                     Ok(b) => {
                                         ep.set_backend(Some(b.address));
@@ -158,6 +222,20 @@ fn run(
                                     Err(e) => {
                                         failed = Some((allowed, Instant::now(), e.to_string()))
                                     }
+                                }
+                            }
+                            if let Some(b) = backend.as_mut() {
+                                let error = b.governor.configure(limits).err();
+                                status.report = b.governor.status();
+                                status.error = error
+                                    .map(|e| e.to_string())
+                                    .or_else(|| status.report.error.clone());
+                                if status.error.is_some() {
+                                    status.admission = Some(ep.local_policy(
+                                        true,
+                                        cfg.max_jobs,
+                                        perf.limits.idle_seconds,
+                                    ));
                                 }
                             }
                             status.ready = ep.accepts_job();
@@ -177,7 +255,16 @@ fn run(
             }
         }
         *state.lock().unwrap() = status;
-        match rx.recv_timeout(Duration::from_secs(2)) {
+        match rx.recv_timeout(if pending.is_some() {
+            Duration::from_millis(450)
+        } else {
+            Duration::from_secs(1)
+        }) {
+            Ok(Command::Scan) => {
+                if pending.is_none() {
+                    pending = Some(scan());
+                }
+            }
             Ok(Command::Skip(id)) => {
                 if let Some(ep) = &endpoint {
                     ep.meter.request_skip(id);

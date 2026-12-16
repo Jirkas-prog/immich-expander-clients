@@ -10,7 +10,6 @@ Restart=on-failure
 RestartSec=15
 DynamicUser=yes
 User=immich-expander
-SupplementaryGroups=render
 StateDirectory=immich-expander
 StateDirectoryMode=0700
 RuntimeDirectory=immich-expander
@@ -32,7 +31,6 @@ ProtectSystem=strict
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
 DevicePolicy=closed
-DeviceAllow=/dev/dri/renderD128 rw
 RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
 
 [Install]

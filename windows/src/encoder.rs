@@ -1,4 +1,5 @@
 use crate::{
+    governor::Governor,
     network::Route,
     telemetry::{Counted, Meter, MAGIC},
 };
@@ -6,7 +7,7 @@ use std::{
     collections::HashMap,
     io::{self, BufRead, BufReader, Read},
     net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
-    os::windows::{io::AsRawHandle, process::CommandExt},
+    os::windows::process::CommandExt,
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
@@ -16,52 +17,21 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE},
-    System::{JobObjects::*, Threading::CREATE_NO_WINDOW},
-};
-
-struct Job(HANDLE);
-impl Drop for Job {
-    fn drop(&mut self) {
-        unsafe {
-            CloseHandle(self.0);
-        }
-    }
-}
-impl Job {
-    fn attach(child: &Child) -> io::Result<Self> {
-        unsafe {
-            let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if h.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let job = Self(h);
-            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            if SetInformationJobObject(
-                h,
-                JobObjectExtendedLimitInformation,
-                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                size_of_val(&limits) as u32,
-            ) == 0
-                || AssignProcessToJobObject(h, child.as_raw_handle()) == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(job)
-        }
-    }
-}
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 pub struct Backend {
     pub address: SocketAddr,
     child: Child,
-    _job: Job,
+    pub governor: Governor,
 }
 impl Backend {
     pub fn start(dir: &Path, key: &str, meter: Arc<Meter>) -> io::Result<Self> {
-        for name in ["ffmpeg.exe", "ffprobe.exe", "ffmpeg-over-ip-server.exe"] {
+        for name in [
+            "ffmpeg.exe",
+            "ffmpeg-real.exe",
+            "ffprobe.exe",
+            "ffmpeg-over-ip-server.exe",
+        ] {
             if !dir.join(name).is_file() {
                 return Err(io::Error::new(io::ErrorKind::NotFound, name));
             }
@@ -78,7 +48,7 @@ impl Backend {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()?;
-        let job = match Job::attach(&child) {
+        let governor = match Governor::attach(&child) {
             Ok(j) => j,
             Err(e) => {
                 let _ = child.kill();
@@ -114,7 +84,7 @@ impl Backend {
         Ok(Self {
             address: local,
             child,
-            _job: job,
+            governor,
         })
     }
     pub fn alive(&mut self) -> bool {
@@ -130,6 +100,7 @@ impl Drop for Backend {
 
 struct Gate {
     max_jobs: usize,
+    idle_seconds: u32,
     stopped: bool,
     local_drain: bool,
     remote_drain: bool,
@@ -143,6 +114,7 @@ impl Gate {
             && !self.remote_drain
             && self.backend.is_some()
             && self.streams.len() < self.max_jobs
+            && (self.idle_seconds == 0 || crate::governor::idle_seconds() >= self.idle_seconds)
     }
 }
 pub struct Endpoint {
@@ -157,6 +129,7 @@ impl Endpoint {
         public.set_nonblocking(true)?;
         let gate = Arc::new(Mutex::new(Gate {
             max_jobs: 1,
+            idle_seconds: 0,
             stopped: false,
             local_drain: false,
             remote_drain: false,
@@ -204,9 +177,15 @@ impl Endpoint {
     pub fn accepts_job(&self) -> bool {
         self.gate.lock().unwrap().accepts_job()
     }
-    pub fn local_policy(&self, value: bool, max_jobs: usize) -> (bool, bool, usize) {
+    pub fn local_policy(
+        &self,
+        value: bool,
+        max_jobs: usize,
+        idle_seconds: u32,
+    ) -> (bool, bool, usize) {
         let mut g = self.gate.lock().unwrap();
         g.max_jobs = max_jobs;
+        g.idle_seconds = idle_seconds;
         g.local_drain = value;
         (g.local_drain, g.remote_drain, g.streams.len())
     }
@@ -337,44 +316,6 @@ fn owns_port(port: u16, pid: u32) -> io::Result<bool> {
         }));
     }
 }
-pub fn test_gpu(dir: &Path) -> io::Result<bool> {
-    let mut child = Command::new(dir.join("ffmpeg.exe"))
-        .creation_flags(CREATE_NO_WINDOW)
-        .current_dir(dir)
-        .args([
-            "-nostdin",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=size=320x180:rate=5",
-            "-frames:v",
-            "5",
-            "-c:v",
-            "h264_nvenc",
-            "-f",
-            "null",
-            "-",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let until = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Some(s) = child.try_wait()? {
-            return Ok(s.success());
-        }
-        if Instant::now() >= until {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Ok(false);
-        }
-        thread::sleep(Duration::from_millis(125));
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -385,7 +326,7 @@ mod tests {
     };
 
     #[test]
-    #[ignore = "requires the ffmpeg-over-ip 7.0.0 Windows binaries and an NVIDIA GPU"]
+    #[ignore = "requires an installed client, detected devices and the ffmpeg-over-ip 7.0.0 binaries"]
     fn encode_over_loopback() {
         let dir = std::env::var_os("EXPANDER_ENCODER_DIR").expect("EXPANDER_ENCODER_DIR");
         let probe = std::env::var_os("EXPANDER_CLIENT_EXE").expect("EXPANDER_CLIENT_EXE");
@@ -416,7 +357,15 @@ mod tests {
         let key = STANDARD.encode(bytes);
         let mut endpoint = Endpoint::start(route, &key).unwrap();
         let mut server = Backend::start(Path::new(&dir), &key, endpoint.meter.clone()).unwrap();
+        let hold_seconds = std::env::var("EXPANDER_PAUSE_TEST_SECONDS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        endpoint.local_policy(false, 1, u32::MAX);
         endpoint.set_backend(Some(server.address));
+        assert!(!endpoint.accepts_job());
+        endpoint.local_policy(false, 1, 0);
+        assert!(endpoint.accepts_job());
         assert!(server.alive());
         let mut client = Command::new(probe)
             .env("FFMPEG_OVER_IP_CLIENT_ADDRESS", format!("{local}:{port}"))
@@ -435,7 +384,7 @@ mod tests {
                 "-i",
                 "color=size=320x180:rate=5",
                 "-frames:v",
-                "16",
+                if hold_seconds > 0 { "40" } else { "16" },
                 "-c:v",
                 "h264_nvenc",
                 "-f",
@@ -446,14 +395,14 @@ mod tests {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(30 + hold_seconds);
         let mut observed_job = false;
         let mut observed_rx = false;
         let mut observed_tx = false;
         loop {
             let sample = endpoint.meter.sample();
             if !observed_job && sample.jobs == 1 {
-                let (_, _, streams) = endpoint.local_policy(true, 1);
+                let (_, _, streams) = endpoint.local_policy(true, 1, 0);
                 assert!(streams > 0);
                 assert!(!endpoint.accepts_job());
                 let mut refused = TcpStream::connect((local, port)).unwrap();
@@ -464,6 +413,26 @@ mod tests {
                     .unwrap();
                 let mut b = [0; 1];
                 assert!(!matches!(refused.read(&mut b), Ok(1)));
+                if hold_seconds > 0 {
+                    use crate::governor::Limits;
+                    server
+                        .governor
+                        .configure(Limits {
+                            idle_seconds: u32::MAX,
+                            ..Limits::default()
+                        })
+                        .unwrap();
+                    thread::sleep(Duration::from_secs(6));
+                    assert!(server.governor.status().paused);
+                    thread::sleep(Duration::from_secs(hold_seconds));
+                    assert!(
+                        client.try_wait().unwrap().is_none(),
+                        "Remote session ended during idle pause"
+                    );
+                    assert!(server.governor.status().error.is_none());
+                    server.governor.configure(Limits::default()).unwrap();
+                    assert!(!server.governor.status().paused);
+                }
                 observed_job = true;
             }
             observed_rx |= sample.rx > 0;

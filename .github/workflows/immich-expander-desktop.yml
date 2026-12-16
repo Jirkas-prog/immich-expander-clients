@@ -1,0 +1,93 @@
+name: Immich Expander desktop release
+
+on:
+  push:
+    branches: [main]
+    paths: ['video_tunnel_windows/RELEASE']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: immich-expander-desktop-release
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test client and build self-contained installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content video_tunnel_windows/RELEASE -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          cargo test --release --locked --manifest-path video_tunnel_windows/Cargo.toml
+          if ($LASTEXITCODE) { throw 'Windows tests failed' }
+          ./video_tunnel_windows/package.ps1 -OutputDirectory (Join-Path $PWD 'dist')
+          $package = "dist/Immich-Expander-$version-Windows-x64.zip"
+          Expand-Archive -LiteralPath $package -DestinationPath verify
+          Expand-Archive -LiteralPath verify/encoder-v7.zip -DestinationPath verify/encoder
+          Move-Item -LiteralPath verify/encoder/ffmpeg.exe -Destination verify/ffmpeg-real.exe
+          & ./verify/VideoTunnel.exe --gpu-check | Out-String
+          if ($LASTEXITCODE) { throw 'Clean Windows H.264 encode failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 3
+
+  unix:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'Linux'
+        run: python3 -m unittest discover -s video_tunnel_linux -v
+      - if: runner.os == 'macOS'
+        run: |
+          python3 -m unittest discover -s video_tunnel_macos -v
+          python3 video_tunnel_macos/expander_macos.py smoke-test
+
+  release:
+    needs: [windows, unix]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+      - name: Publish verified packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          version=$(tr -d '[:space:]' < video_tunnel_windows/RELEASE)
+          tag="immich-expander-desktop-v$version"
+          zip -j "dist/Immich-Expander-$version-Linux.zip" video_tunnel_linux/{install.py,expander.py,immich-expander.service,README.md}
+          zip -j "dist/Immich-Expander-$version-macOS.zip" video_tunnel_macos/{expander_macos.py,README.md} video_tunnel_linux/expander.py
+          (cd dist && sha256sum --check *.sha256 && sha256sum *.zip *.exe > SHA256SUMS)
+          gh release create "$tag" --target "$GITHUB_SHA" --latest=false \
+            --title "Immich Expander desktop $version" \
+            --notes "Windows 10/11 x64 users can run Setup.exe. Linux x86-64/ARM64 and macOS Intel/Apple Silicon users can extract their terminal client and follow README.md. Each PC creates its own pairing code. Requires the Immich Expander add-on in Home Assistant." \
+            dist/*.exe dist/*.zip dist/SHA256SUMS
