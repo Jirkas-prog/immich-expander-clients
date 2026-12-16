@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod encoder;
+mod firewall;
 mod instance;
 mod network;
 mod settings;

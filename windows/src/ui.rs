@@ -1,6 +1,9 @@
 use crate::telemetry::Activity;
 use crate::{
     encoder::test_gpu,
+    firewall::{
+        self, Action as FirewallAction, Endpoint as FirewallEndpoint, State as FirewallState,
+    },
     instance::{Instance, Signal},
     network::Mode,
     settings::{self, Settings},
@@ -51,6 +54,7 @@ enum Event {
     Quit,
     Trial(bool),
     Gpu(bool),
+    Firewall(FirewallEndpoint, FirewallState),
 }
 pub fn app_icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../../video_tunnel/icon.png"))
@@ -191,6 +195,8 @@ pub struct Desktop {
     auto: bool,
     gpu: Option<bool>,
     gpu_busy: bool,
+    firewall_busy: bool,
+    firewall_result: Option<(FirewallEndpoint, FirewallState)>,
     feedback: String,
 }
 impl Desktop {
@@ -269,6 +275,8 @@ impl Desktop {
             auto: settings::autostart()?,
             gpu: None,
             gpu_busy: false,
+            firewall_busy: false,
+            firewall_result: None,
             feedback: String::new(),
             cfg,
         })
@@ -696,6 +704,16 @@ impl Desktop {
                 ),
             ));
             ui.text_edit_singleline(&mut self.draft.peer);
+            if self.draft.peer.trim().is_empty() {
+                ui.label(tr(
+                    cs,
+                    (
+                        "Raspberry Pi LAN IPv4 for Windows Firewall",
+                        "LAN IPv4 Raspberry Pi pro Windows Firewall",
+                    ),
+                ));
+                ui.text_edit_singleline(&mut self.draft.firewall_lan_peer);
+            }
             ui.label(tr(cs, ("Listening port", "Port kodéru")));
             ui.add(egui::TextEdit::singleline(&mut self.port).desired_width(90.));
             ui.colored_label(DIM,tr(cs,("After changing the endpoint, update this computer’s pairing code in Expander.","Po změně adresy nebo portu aktualizuj párovací údaj počítače v Expanderu.")));
@@ -705,6 +723,7 @@ impl Desktop {
             ) {
                 let mut next = self.draft.clone();
                 next.peer = next.peer.trim().into();
+                next.firewall_lan_peer = next.firewall_lan_peer.trim().into();
                 let gateway = next.gateway.trim();
                 next.gateway = settings::mac(gateway).unwrap_or_else(|| gateway.into());
                 next.port = self.port.trim().parse().unwrap_or(0);
@@ -712,8 +731,8 @@ impl Desktop {
                     self.feedback = tr(
                         cs,
                         (
-                            "Check the Tailscale address, gateway MAC and port (1024–65535).",
-                            "Zkontroluj adresu Tailscale, MAC brány a port (1024–65535).",
+                            "Check the Pi addresses, gateway MAC and port (1024–65535).",
+                            "Zkontroluj adresy Raspberry, MAC brány a port (1024–65535).",
                         ),
                     )
                     .into();
@@ -724,6 +743,10 @@ impl Desktop {
                 }
             }
         });
+        self.firewall_panel(ui, s);
+        if !self.cfg.home_only {
+            return;
+        }
         let active = s.trial_left > 0;
         if ui
             .add_enabled(
@@ -745,6 +768,131 @@ impl Desktop {
             let _ = self.worker.tx.send(Command::Trial(!active));
         }
         ui.colored_label(DIM,tr(cs,("Temporary access works away from home for the configured Tailscale peer and expires automatically.","Dočasný přístup funguje i mimo domov pouze pro nastavené Raspberry přes Tailscale a sám vyprší.")));
+    }
+    fn firewall_request(&mut self, ui: &Ui, target: FirewallEndpoint, action: FirewallAction) {
+        self.firewall_busy = true;
+        let tx = self.tx.clone();
+        let ctx = ui.ctx().clone();
+        let window = self.window;
+        thread::spawn(move || {
+            let result = firewall::apply(target, action).unwrap_or(FirewallState::Failed(-1));
+            send_ui(&tx, &ctx, window, Event::Firewall(target, result));
+        });
+    }
+    fn firewall_panel(&mut self, ui: &mut Ui, status: &Status) {
+        let cs = self.cs();
+        let peer = if self.cfg.peer.is_empty() {
+            &self.cfg.firewall_lan_peer
+        } else {
+            &self.cfg.peer
+        };
+        let target = FirewallEndpoint {
+            peer: peer.parse().ok(),
+            local: status.address,
+            port: self.cfg.port,
+        };
+        let state = self
+            .firewall_result
+            .filter(|(endpoint, _)| *endpoint == target)
+            .map(|(_, value)| value);
+        if state.is_none() && !self.firewall_busy {
+            self.firewall_request(ui, target, FirewallAction::Read);
+        }
+        card(ui, |ui| {
+            ui.label(
+                RichText::new(tr(cs, ("Windows Firewall", "Windows Firewall")))
+                    .strong()
+                    .size(18.),
+            );
+            if let (Some(peer), Some(local)) = (target.peer, target.local) {
+                ui.monospace(format!("{peer} → {local}  ·  TCP {}", target.port));
+            } else {
+                ui.label(tr(cs,("Save the Pi address and connect this computer to the network to open the port.","Pro otevření portu ulož adresu Raspberry a připoj počítač k síti.")));
+            }
+            ui.colored_label(DIM,tr(cs,("The rule applies to this app on private networks and stays in effect after restart. Windows asks for administrator approval when you change it.","Pravidlo platí pro tuto aplikaci na soukromých sítích a zůstane uložené po restartu. Změnu potvrdíš jako správce Windows.")));
+            let message = match state {
+                Some(FirewallState::Open) => (
+                    "Access allowed for the paired Pi",
+                    "Přístup pro spárované Raspberry je povolen",
+                ),
+                Some(FirewallState::Closed) => (
+                    "Port blocked for this app",
+                    "Port je pro tuto aplikaci zablokovaný",
+                ),
+                Some(FirewallState::Unmanaged) => (
+                    "No rule managed by the client",
+                    "Klient zatím nespravuje žádné pravidlo",
+                ),
+                Some(FirewallState::Different) => (
+                    "Close the previous rule before opening the new endpoint.",
+                    "Před otevřením nové adresy zavři původní pravidlo.",
+                ),
+                Some(FirewallState::Incomplete) => (
+                    "Rule incomplete. Close it and open it again.",
+                    "Pravidlo je neúplné. Zavři ho a znovu otevři.",
+                ),
+                Some(FirewallState::Failed(1223)) => (
+                    "Administrator approval cancelled",
+                    "Potvrzení správce bylo zrušeno",
+                ),
+                Some(FirewallState::Failed(_)) => (
+                    "Windows could not complete the operation",
+                    "Windows nemohl operaci dokončit",
+                ),
+                None => ("Reading firewall policy…", "Načítám stav firewallu…"),
+            };
+            ui.label(tr(cs, message));
+            if let Some(FirewallState::Failed(code)) = state {
+                ui.monospace(format!("Windows · {code}"));
+            }
+            ui.horizontal_wrapped(|ui| {
+                let ready = !self.firewall_busy;
+                let can_open = ready
+                    && target.peer.is_some()
+                    && target.local.is_some()
+                    && !matches!(
+                        state,
+                        Some(
+                            FirewallState::Open
+                                | FirewallState::Different
+                                | FirewallState::Incomplete
+                        )
+                    );
+                if ui
+                    .add_enabled(
+                        can_open,
+                        egui::Button::new(tr(
+                            cs,
+                            ("Open for Raspberry Pi", "Otevřít pro Raspberry Pi"),
+                        )),
+                    )
+                    .clicked()
+                {
+                    self.firewall_request(ui, target, FirewallAction::Open);
+                }
+                if ui
+                    .add_enabled(
+                        ready && state != Some(FirewallState::Closed),
+                        egui::Button::new(tr(cs, ("Close port", "Zavřít port"))),
+                    )
+                    .clicked()
+                {
+                    self.firewall_request(ui, target, FirewallAction::Close);
+                }
+                if ui
+                    .add_enabled(
+                        ready,
+                        egui::Button::new(tr(cs, ("Refresh", "Obnovit stav"))),
+                    )
+                    .clicked()
+                {
+                    self.firewall_request(ui, target, FirewallAction::Read);
+                }
+                if self.firewall_busy {
+                    ui.spinner();
+                }
+            });
+        });
     }
     fn preferences(&mut self, ui: &mut Ui) {
         let cs = self.cs();
@@ -1199,6 +1347,10 @@ impl eframe::App for Desktop {
                 Event::Gpu(ok) => {
                     self.gpu_busy = false;
                     self.gpu = Some(ok)
+                }
+                Event::Firewall(target, result) => {
+                    self.firewall_busy = false;
+                    self.firewall_result = Some((target, result));
                 }
                 Event::Trial(start) => {
                     let _ = self.worker.tx.send(Command::Trial(start));

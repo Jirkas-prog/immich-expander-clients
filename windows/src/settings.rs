@@ -19,6 +19,8 @@ pub struct Settings {
     pub network: String,
     pub gateway: String,
     pub peer: String,
+    #[serde(default)]
+    pub firewall_lan_peer: String,
     pub port: u16,
     pub language: String,
 }
@@ -35,6 +37,7 @@ impl Default for Settings {
             network: String::new(),
             gateway: String::new(),
             peer: String::new(),
+            firewall_lan_peer: String::new(),
             port: 5050,
             language: String::new(),
         }
@@ -52,6 +55,11 @@ impl Settings {
     pub fn valid(&self) -> bool {
         (1..=8).contains(&self.max_jobs)
             && self.port >= 1024
+            && (self.firewall_lan_peer.is_empty()
+                || self
+                    .firewall_lan_peer
+                    .parse::<Ipv4Addr>()
+                    .is_ok_and(|ip| ip.is_private()))
             && (self.gateway.is_empty() || mac(&self.gateway).is_some())
             && (self.peer.is_empty() || self.peer.parse::<Ipv4Addr>().is_ok_and(is_tail))
             && matches!(self.language.as_str(), "" | "en" | "cs")
