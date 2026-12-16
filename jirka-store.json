@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "apps": [
+    {
+      "id": "immich-windows",
+      "name": "Immich Expander",
+      "category": "pc",
+      "version": "0.10.0",
+      "kind": "link",
+      "description": "Převeďte videa z Immichu na počítači s Windows pomocí CPU nebo GPU. Po stažení spusťte průvodce a propojte počítač s doplňkem v Home Assistantu.",
+      "repository": "https://github.com/Jirkas-prog/immich-expander-clients",
+      "installUrl": "https://github.com/Jirkas-prog/immich-expander-clients/releases/tag/immich-expander-desktop-v0.10.0",
+      "url": "https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.0/Immich-Expander-0.10.0-Windows-x64-Setup.exe",
+      "sha256": "df5ef81cb4ed746954895f38a8bfad09c7e440f10a63df777e75b74fb16646e1",
+      "entryPoint": "Immich-Expander-0.10.0-Windows-x64-Setup.exe",
+      "iconUrl": "https://raw.githubusercontent.com/Jirkas-prog/immich-expander-clients/main/store/immich-windows/icon.png",
+      "screenshotUrl": "https://raw.githubusercontent.com/Jirkas-prog/immich-expander-clients/main/store/immich-windows/preview.jpg"
+    }
+  ]
+}
