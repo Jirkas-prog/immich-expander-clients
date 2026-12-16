@@ -28,6 +28,7 @@ pub struct Status {
     pub missing_encoder: bool,
     pub nets: Networks,
     pub address: Option<Ipv4Addr>,
+    pub listener: Option<Route>,
     pub mode: Mode,
     pub ready: bool,
     pub admission: Option<(bool, bool, usize)>,
@@ -46,6 +47,7 @@ impl Default for Status {
             missing_encoder: false,
             nets: Networks::default(),
             address: None,
+            listener: None,
             mode: Mode::NoLan,
             ready: false,
             admission: None,
@@ -186,6 +188,7 @@ fn run(
                         }
                     }
                     if let Some(ep) = endpoint.as_mut() {
+                        status.listener = Some(ep.route);
                         status.admission = Some(ep.local_policy(
                             cfg.drain || unavailable,
                             cfg.max_jobs,

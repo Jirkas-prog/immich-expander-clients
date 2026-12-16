@@ -52,6 +52,36 @@ class MacSetup(unittest.TestCase):
             self.assertTrue(token.startswith("VT3."))
             self.assertEqual(base64.b64decode(token[4:]), b"192.168.1.25:5050|" + key + b"|x264")
 
+    def test_setup_keeps_port_interface_limit_and_key(self):
+        with patch.object(mac, "install_encoder"), patch.object(mac, "local_address") as route, \
+                patch("sys.stdout", new_callable=io.StringIO) as out:
+            mac.setup("arm64", ["--assistant","10.0.0.1","--listen","10.0.0.2","--port","6001","--max-jobs","3"])
+            key=mac.expander.key()
+            mac.setup("arm64", ["--assistant","10.0.0.1"])
+            route.assert_not_called()
+            self.assertEqual(mac.expander.settings(), dict(assistant="10.0.0.1",listen="10.0.0.2",
+                                                           port=6001,max_jobs=3,codec="x264"))
+            self.assertEqual(mac.expander.key(), key)
+            self.assertNotIn("VT3.",out.getvalue())
+
+    def test_help_and_redirected_first_run_have_no_side_effects(self):
+        for args in ([], ["--help"], ["help"], ["guide"]):
+            with patch.object(sys,"argv",["expander_macos.py",*args]), patch("sys.stdin",io.StringIO()), \
+                    patch("sys.stdout",new_callable=io.StringIO) as out, patch.object(mac,"install_encoder") as install:
+                mac.main()
+                self.assertIn("Troubleshooting",out.getvalue())
+                self.assertIn("python3 expander_macos.py serve",out.getvalue())
+                self.assertNotIn("sudo",out.getvalue())
+                install.assert_not_called()
+                self.assertFalse(mac.expander.CONFIG.exists())
+
+    def test_first_run_cancel_stops_before_install(self):
+        with patch.object(mac.expander, "first_run",return_value=None), patch("sys.stdin.isatty",return_value=True), \
+                patch("sys.stdout.isatty",return_value=True),patch("builtins.print"), patch.object(mac,"install_encoder") as install:
+            mac.setup("arm64",[])
+            install.assert_not_called()
+            self.assertFalse(mac.expander.CONFIG.exists())
+
     def test_download_and_probe(self):
         with patch.dict(mac.SHA256, arm64=self.digest), patch.object(mac.urllib.request, "urlopen",
                 return_value=io.BytesIO(self.zip.read_bytes())) as url, patch.object(mac.subprocess, "run") as run:

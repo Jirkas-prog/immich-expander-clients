@@ -46,7 +46,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let cfg = Settings::load()?;
         let nets = network::discover()?;
         let (address, route, mode) = network::decide(&cfg, &nets, false);
-        let key_ok = settings::secret()?.len() == 44;
+        let key_ok = settings::pairing_readable();
         println!(
             "{}",
             serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"enabled":cfg.enabled,"maxJobs":cfg.max_jobs,"drain":cfg.drain,"limits":cfg.performance.limits,"homeOnly":cfg.home_only,"mode":format!("{mode:?}"),"endpoint":address.map(|a|format!("{a}:{}",cfg.port)),"selectedProfiles":nets.lans.len(),"atHomeOrAllowed":route.is_some(),"autostart":settings::autostart()?,"pairingReadable":key_ok})
@@ -76,8 +76,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let Some((_process_guard, instance)) = Instance::new(request)? else {
         return Ok(());
     };
-    let hidden = has("--tray") || has("--test-peer");
     let cfg = Settings::load()?;
+    let hidden = cfg.start_hidden(has("--tray"), has("--test-peer"));
     let key = settings::secret()?;
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

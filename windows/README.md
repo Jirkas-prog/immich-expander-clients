@@ -2,7 +2,7 @@
 
 [All clients](https://github.com/Jirkas-prog/immich-expander-clients) · [Home Assistant app](https://github.com/Jirkas-prog/home-assistant-addons/tree/main/video_tunnel) · [Releases](https://github.com/Jirkas-prog/immich-expander-clients/releases)
 
-Immich Expander 0.9.3 runs in the notification area on Windows 10/11 x64. Home Assistant assigns videos by priority and available capacity. This PC decides when to accept work and which GPU or CPU encoder to use. Immich controls the output codec, resolution and bitrate.
+Immich Expander 0.10.0 runs in the notification area on Windows 10/11 x64. Home Assistant assigns videos by priority and available capacity. This PC decides when to accept work and which GPU or CPU encoder to use. Immich controls the output codec, resolution and bitrate.
 
 ![Windows client illustration](../docs/windows.webp)
 
@@ -10,14 +10,22 @@ Immich Expander 0.9.3 runs in the notification area on Windows 10/11 x64. Home A
 
 ## Install
 
-Download [Immich Expander Setup for Windows x64](https://github.com/Jirkas-prog/home-assistant-addons/releases/download/immich-expander-desktop-v0.9.3/Immich-Expander-0.9.3-Windows-x64-Setup.exe) and run it under your own Windows account. The installer includes the encoder, verifies the files and creates a Start menu shortcut. No NVIDIA card, Rust installation or separate FFmpeg download is required. The graphical interface needs a working OpenGL graphics driver. This build targets Windows 10 and 11 on x86-64.
+Download [Immich Expander Setup for Windows x64](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.0/Immich-Expander-0.10.0-Windows-x64-Setup.exe) and run it under your own Windows account. The installer includes the encoder, verifies the files and creates a Start menu shortcut. No NVIDIA card, Rust installation or separate FFmpeg download is required. The graphical interface needs a working OpenGL graphics driver. This build targets Windows 10 and 11 on x86-64.
 
 1. Choose English or Czech. **Setup guide → Hardware** runs local test encodes. Leave H.264 on Auto or select a verified encoder. A new computer starts with one concurrent video.
 2. In **Network**, enter your Home Assistant host’s private IPv4 address without a port. Choose its network or use its Tailscale address. The wizard restricts new connections to that host.
-3. Under **Pairing**, copy the private pairing code and paste it into **Immich Expander → Pairing → Pair computer** in your Home Assistant. If needed, allow only that host under **Windows Firewall** in the client. This requires Windows administrator approval.
-4. Wait for the verified connection, then select **Finish setup**. Assign the PC in **Offloading → Video encoding** and choose **Test video** in the add-on’s Pairing page.
+3. Under **Pairing**, copy the private pairing code and paste it into **Immich Expander → Offloading → Devices and pairing → Pair computer** in your Home Assistant. If needed, allow only that host under **Windows Firewall** in the client. This requires Windows administrator approval.
+4. Wait for the verified connection, then select **Finish setup**. Assign the PC in **Offloading → Encoding rules** and test one video from **Devices and pairing**.
 
-Each Windows account creates its own random pairing secret. Share the installer only. Keep the pairing code private. Existing clients retain their settings and can reopen the setup guide from the sidebar.
+Each Windows account creates its own random pairing secret. Share the installer only. The pairing code contains a secret that persists when you copy it again. Paste it only into your own add-on and remove it from clipboard history after use.
+
+### Setup guide and Help
+
+On a new Windows account, the guide opens even when Windows starts the client in tray mode. **Set up later** keeps saved settings and returns to the encoder. Choose **Resume setup guide** on the encoder page or open **Help** in the sidebar. If you already saved a network, the unfinished guide returns to pairing when the client restarts. Completed installations keep their settings and ordinary tray startup.
+
+**Help** works offline in English and Czech. Expand a topic to open the relevant controls. For a failed connection, check the selected network, Home Assistant address and Windows Firewall before copying a new code. The client waits for the correct listener before offering a pairing code. Keep the encoder port closed on your internet router.
+
+Before changing network settings, choose **Finish jobs and pause** and wait for active transfers to finish. When saving a LAN connection, enter the specific Home Assistant IPv4 address. The client still reads older settings without a saved host. The next network edit requires one.
 
 ### Alternative installation and development
 
@@ -57,9 +65,9 @@ With Immich Expander 0.10.0 or later, **Encoder → Video progress → Skip vide
 
 - **Encoder** shows encoder readiness, verified Home Assistant contact, running video conversions, and tunnel throughput received and sent by this PC. The lower of the local job limit and the Home Assistant assignment controls how many jobs this PC accepts. A fresh installation allows up to eight locally. Reducing the limit lets existing transfers finish.
 - **Video progress**, under Encoder, shows the source file, processed time, and percentage when duration is available. The table reports videos/min and realtime encoding speed over 1, 5, 10, 30 and 60 minutes, including idle time. Before a full window is available it uses the displayed observation time. Install Home Assistant add-on 0.7.0 or later for these readings.
-- **Finish jobs and pause** lets existing streams (including the result upload) drain and refuses new jobs. The encoder shows when it is safe to shut down. Resume on this PC for a local pause, or in Pairing for a pause requested by Home Assistant.
+- **Finish jobs and pause** lets existing streams (including the result upload) drain and refuses new jobs. The encoder shows when it is safe to shut down. Resume on this PC for a local pause, or in **Devices and pairing** for a pause requested by Home Assistant.
 - During conversion the encoder displays elapsed time and an estimate based on that video's recent processing speed. **Conversion history** shows the last 15 relevant outcomes, computer, duration, fallback attempts and actual sizes of the original and the web copy. These details require Home Assistant add-on 0.8.0 or later.
-- **Pairing** copies this computer’s pairing code. Paste it under **Pairing** in the Home Assistant add-on. Assign the computer under **Offloading → Video encoding**. Treat the code as a credential. An existing pairing still works after upgrading at the same address.
+- **Pairing** copies this computer’s pairing code. Paste it under **Offloading → Devices and pairing** in the Home Assistant add-on. Assign the computer under **Offloading → Encoding rules**. An existing pairing still works after upgrading at the same address.
 - **Network** sets the Windows network profile or router MAC used to recognize home, the listening port and the Home Assistant host’s Tailscale IPv4. Home-only mode waits for a matching profile or gateway. Its optional five-minute override accepts only the configured host. For permanent access over Tailscale, turn off home-only mode and save the Home Assistant host’s Tailscale address. For direct LAN access, leave the Tailscale field empty and reserve both machines’ LAN addresses in DHCP.
 - **Network → Windows Firewall** shows the Home Assistant address, this PC’s listening address, the TCP port and the rule’s state. For a direct LAN connection, enter the Home Assistant host’s LAN address first. **Open for Home Assistant** saves an inbound rule for the installed encoder on the Windows Private profile. Windows asks for administrator approval. **Close port** blocks this application's port and can interrupt a running transfer. **Refresh** reads the rule again. The firewall rule survives sign-out, restarts and client updates at the same installation path. Close the old rule before changing addresses or ports.
 

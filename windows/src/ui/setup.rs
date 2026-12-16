@@ -5,6 +5,69 @@ use crate::{
 };
 use std::net::Ipv4Addr;
 
+// Only offer credentials or a successful handshake for the currently saved route.
+// The worker can still report the previous listener for a frame after Apply.
+pub(super) fn pairing_address(cfg: &Settings, status: &Status) -> Option<Ipv4Addr> {
+    let active = status.listener?;
+    let enabled;
+    let cfg = if cfg.enabled {
+        cfg
+    } else {
+        enabled = Settings {
+            enabled: true,
+            ..cfg.clone()
+        };
+        &enabled
+    };
+    let expected = network::decide(cfg, &status.nets, status.trial_left > 0).1?;
+    (active == expected).then_some(active.address)
+}
+
+pub(super) fn busy(status: &Status) -> bool {
+    status.traffic.jobs > 0 || status.admission.is_some_and(|(_, _, n)| n > 0)
+}
+
+// Keep older LAN configurations readable, but never let a cleared peer field
+// silently expand a newly saved rule from one host to the entire subnet.
+pub(super) fn validate_network(next: &Settings, status: &Status) -> Result<(), Pair> {
+    if busy(status) {
+        return Err((
+            "Finish active transfers before changing the network. In Encoder, choose Finish jobs and pause.",
+            "Před změnou sítě nech dokončit aktivní přenosy. V Kodéru zvol Dokončit převody a pozastavit.",
+        ));
+    }
+    if !next.valid() {
+        return Err((
+            "Check the Home Assistant addresses, gateway MAC and port (1024–65535).",
+            "Zkontroluj adresy Home Assistantu, MAC brány a port (1024–65535).",
+        ));
+    }
+    let host = if next.peer.is_empty() {
+        &next.firewall_lan_peer
+    } else {
+        &next.peer
+    };
+    let address = host.parse::<Ipv4Addr>().map_err(|_| (
+        "Enter the LAN or Tailscale IPv4 address of Home Assistant to restrict incoming connections.",
+        "Pro omezení příchozích spojení zadej LAN nebo Tailscale IPv4 adresu Home Assistantu.",
+    ))?;
+    if status.nets.tail == Some(address)
+        || status.nets.lans.iter().any(|net| net.address == address)
+    {
+        return Err((
+            "This is the address of this PC. Enter the Home Assistant address.",
+            "Tohle je adresa tohoto počítače. Zadej adresu Home Assistantu.",
+        ));
+    }
+    if next.home_only && next.network.is_empty() && next.gateway.is_empty() {
+        return Err((
+            "Choose a trusted home network or enter your home gateway MAC.",
+            "Vyber důvěryhodnou domácí síť nebo vyplň MAC domácí brány.",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Step {
     Hardware,
@@ -138,7 +201,25 @@ impl Desktop {
                     ui.colored_label(EDGE, "/");
                 }
             }
+            if ui.link(tr(cs, ("Help", "Nápověda"))).clicked() {
+                self.page = Page::Help;
+                self.feedback.clear();
+            }
+            if ui
+                .button(tr(cs, ("Set up later", "Nastavit později")))
+                .clicked()
+            {
+                let mut next = self.cfg.clone();
+                next.setup_deferred = next.setup_pending;
+                if next == self.cfg || self.save(next) {
+                    self.page = Page::Encoder;
+                    self.feedback.clear();
+                }
+            }
         });
+        if self.page != Page::Setup {
+            return;
+        }
         ui.add_space(8.);
         match self.setup.step {
             Step::Hardware => {
@@ -219,7 +300,6 @@ impl Desktop {
                             ),
                         );
                     } else if action(ui, tr(cs, ("Choose network", "Vybrat síť"))) {
-                        self.setup = Wizard::new(&self.cfg);
                         self.setup.step = Step::Network;
                         self.feedback.clear();
                     }
@@ -305,7 +385,7 @@ impl Desktop {
                             ui.colored_label(DIM, tr(cs, *message));
                         }
                     }
-                    let busy = s.admission.is_some_and(|(_, _, n)| n > 0);
+                    let busy = busy(s);
                     if busy {
                         ui.colored_label(
                             ACC,
@@ -328,6 +408,7 @@ impl Desktop {
                                 && self.save(next.clone())
                             {
                                 self.draft = next;
+                                self.port = self.cfg.port.to_string();
                                 self.setup.step = Step::Connect;
                                 self.feedback.clear();
                             }
@@ -339,7 +420,7 @@ impl Desktop {
                 if let Some(e) = &s.error {
                     ui.colored_label(ACC, e);
                 }
-                if s.traffic.connected {
+                if s.traffic.connected && pairing_address(&self.cfg, s).is_some() {
                     card(ui, |ui| {
                         ui.colored_label(
                             GOOD,
@@ -353,10 +434,11 @@ impl Desktop {
                             .size(19.)
                             .strong(),
                         );
-                        ui.label(tr(cs,("Assign this PC under Offloading → Video encoding, then run Test video under Pairing.","V sekci Offloading → Kódování videí přiřaď tento počítač a v Párování spusť Otestovat video.")));
+                        ui.label(tr(cs,("Assign this PC under Offloading → Encoding rules, then test a video under Devices and pairing.","V nabídce Offloading → Pravidla kódování přiřaď počítač a v sekci Zařízení a párování vyzkoušej převod videa.")));
                         if action(ui, tr(cs, ("Finish setup", "Dokončit průvodce"))) {
                             let mut next = self.cfg.clone();
                             next.setup_pending = false;
+                            next.setup_deferred = false;
                             if self.save(next) {
                                 self.page = Page::Encoder;
                                 self.feedback.clear();
@@ -384,6 +466,69 @@ impl Desktop {
 mod tests {
     use super::*;
     use crate::network::Lan;
+    #[test]
+    fn manual_network_changes_cannot_drop_the_peer_or_interrupt_transfers() {
+        let mut cfg = Settings {
+            network: "private".into(),
+            ..Settings::default()
+        };
+        let mut status = Status::default();
+        assert!(validate_network(&cfg, &status).is_err());
+        cfg.firewall_lan_peer = "10.1.1.1".into();
+        assert!(validate_network(&cfg, &status).is_ok());
+        cfg.network.clear();
+        assert!(validate_network(&cfg, &status).is_err());
+        cfg.gateway = "01:02:03:04:05:06".into();
+        status.admission = Some((false, false, 1));
+        assert!(validate_network(&cfg, &status).is_err());
+        status.admission = None;
+        cfg.peer = "100.72.0.10".into();
+        status.nets.tail = cfg.peer.parse().ok();
+        assert!(validate_network(&cfg, &status).is_err());
+        cfg.peer = "100.72.0.11".into();
+        assert!(validate_network(&cfg, &status).is_ok());
+    }
+    #[test]
+    fn interrupted_setup_returns_to_pairing_without_resetting_preferences() {
+        let mut cfg = Settings {
+            setup_deferred: true,
+            language: "cs".into(),
+            peer: "100.72.0.10".into(),
+            max_jobs: 4,
+            ..Settings::default()
+        };
+        assert!(Wizard::new(&cfg).step == Step::Connect);
+        cfg.setup_pending = false;
+        assert!(Wizard::new(&cfg).step == Step::Hardware);
+        assert_eq!(cfg.max_jobs, 4);
+    }
+
+    #[test]
+    fn pairing_waits_for_current_peer_and_port_and_respects_active_jobs() {
+        let mut cfg = Settings {
+            peer: "100.72.0.10".into(),
+            home_only: false,
+            ..Settings::default()
+        };
+        let mut status = Status::default();
+        status.nets.tail = Some("100.72.0.20".parse().unwrap());
+        assert!(pairing_address(&cfg, &status).is_none());
+        status.listener = network::decide(&cfg, &status.nets, false).1;
+        assert_eq!(pairing_address(&cfg, &status), status.nets.tail);
+        cfg.enabled = false;
+        assert_eq!(pairing_address(&cfg, &status), status.nets.tail);
+        cfg.port += 1;
+        assert!(pairing_address(&cfg, &status).is_none());
+        cfg.port -= 1;
+        cfg.peer = "100.72.0.11".into();
+        assert!(pairing_address(&cfg, &status).is_none());
+        assert!(!busy(&status));
+        status.traffic.jobs = 1;
+        assert!(busy(&status));
+        status.traffic.jobs = 0;
+        status.admission = Some((true, false, 1));
+        assert!(busy(&status));
+    }
     #[test]
     fn setup_checks_network_peer_and_tail_scope() {
         let cfg = Settings::default();

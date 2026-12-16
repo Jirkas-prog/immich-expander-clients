@@ -1,4 +1,5 @@
 mod design;
+mod help;
 mod performance;
 mod setup;
 use crate::telemetry::Sample;
@@ -45,6 +46,7 @@ fn tr(cs: bool, words: Pair) -> &'static str {
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Help,
     Setup,
     Encoder,
     Pairing,
@@ -67,8 +69,7 @@ enum Event {
     Firewall(FirewallEndpoint, FirewallState),
 }
 pub fn app_icon() -> egui::IconData {
-    eframe::icon_data::from_png_bytes(include_bytes!("../icon.png"))
-        .expect("bundled icon")
+    eframe::icon_data::from_png_bytes(include_bytes!("../icon.png")).expect("bundled icon")
 }
 fn show(ctx: &egui::Context) {
     for c in [
@@ -266,7 +267,7 @@ impl Desktop {
             rx,
             tx,
             running,
-            page: if cfg.setup_pending {
+            page: if cfg.needs_guide() {
                 Page::Setup
             } else {
                 Page::Encoder
@@ -300,6 +301,7 @@ impl Desktop {
             .labels(cfg.language == "cs", cfg.enabled && !cfg.drain);
         self.draft.enabled = cfg.enabled;
         self.draft.setup_pending = cfg.setup_pending;
+        self.draft.setup_deferred = cfg.setup_deferred;
         self.draft.drain = cfg.drain;
         self.draft.performance = cfg.performance.clone();
         self.draft.max_jobs = cfg.max_jobs;
@@ -379,6 +381,21 @@ impl Desktop {
     }
     fn encoder(&mut self, ui: &mut Ui, s: &Status) {
         let cs = self.cs();
+        if self.cfg.setup_pending {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    DIM,
+                    tr(cs, ("Setup is unfinished.", "Nastavení není dokončené.")),
+                );
+                if ui
+                    .link(tr(cs, ("Resume setup guide", "Pokračovat v průvodci")))
+                    .clicked()
+                {
+                    self.page = Page::Setup;
+                    self.feedback.clear();
+                }
+            });
+        }
         heading(
             ui,
             tr(cs, ("Video encoding", "Kódování videí")),
@@ -541,8 +558,8 @@ impl Desktop {
                     tr(
                         cs,
                         (
-                            "New jobs are paused in Home Assistant → Pairing.",
-                            "Příjem úloh je pozastavený v Home Assistantu → Párování.",
+                            "New jobs are paused in the add-on under Offloading → Devices and pairing.",
+                            "Příjem úloh je pozastavený v doplňku v části Offloading → Zařízení a párování.",
                         ),
                     ),
                 );
@@ -590,11 +607,16 @@ impl Desktop {
                 &s.address
                     .map_or("—".into(), |a| format!("{}:{}", a, self.cfg.port)),
             );
-            if !self.cfg.peer.is_empty() {
+            let peer = if self.cfg.peer.is_empty() {
+                &self.cfg.firewall_lan_peer
+            } else {
+                &self.cfg.peer
+            };
+            if !peer.is_empty() {
                 row(
                     ui,
                     tr(cs, ("Allowed Home Assistant", "Povolený Home Assistant")),
-                    &self.cfg.peer,
+                    peer,
                 );
             }
             ui.separator();
@@ -605,17 +627,19 @@ impl Desktop {
                     "1. Zkopíruj párovací údaj tohoto počítače.",
                 ),
             ));
-            ui.label(tr(cs,("2. Open Immich Expander → Pairing → Pair computer. Name the computer and paste the code.","2. Otevři Immich Expander → Párování → Spárovat počítač. Počítač pojmenuj a vlož údaj.")));
+            ui.label(tr(cs,("2. In the add-on, open Offloading → Devices and pairing → Pair computer. Name this PC and paste the code.","2. V doplňku otevři Offloading → Zařízení a párování → Spárovat počítač. Pojmenuj počítač a vlož údaj.")));
             ui.label(tr(
                 cs,
                 (
-                    "3. In Offloading → Video encoding, add it to the task and save its priority.",
-                    "3. V Offloading → Kódování videí ho přiřaď k úloze a ulož pořadí.",
+                    "3. Under Offloading → Encoding rules, assign this PC and save its priority.",
+                    "3. V nabídce Offloading → Pravidla kódování přiřaď počítač a ulož jeho pořadí.",
                 ),
             ));
-            let usable = s
-                .address
-                .filter(|a| settings::is_tail(*a) != self.cfg.peer.is_empty());
+            ui.colored_label(design::WARN, tr(cs, (
+                "The code contains a secret. Paste it only into your own add-on, then remove it from clipboard history.",
+                "Údaj obsahuje tajný klíč. Vlož ho jen do svého doplňku a potom ho odstraň z historie schránky."
+            )));
+            let usable = setup::pairing_address(&self.cfg, s);
             ui.add_enabled_ui(usable.is_some(), |ui| {
                 if action(ui, tr(cs, ("Copy pairing code", "Kopírovat párovací údaj"))) {
                     if let Some(a) = usable {
@@ -631,8 +655,8 @@ impl Desktop {
                     tr(
                         cs,
                         (
-                            "Select a connected network or configure Tailscale under Network.",
-                            "V sekci Síť vyber připojenou síť nebo nastav Tailscale.",
+                            "Waiting for the encoder port. Check Network and the Home Assistant address.",
+                            "Čekám na otevření portu kodéru. V sekci Síť zkontroluj připojení a adresu Home Assistantu.",
                         ),
                     ),
                 );
@@ -751,20 +775,17 @@ impl Desktop {
                 let mut next = self.draft.clone();
                 next.peer = next.peer.trim().into();
                 next.firewall_lan_peer = next.firewall_lan_peer.trim().into();
+                if !next.peer.is_empty() {
+                    next.firewall_lan_peer.clear();
+                }
                 let gateway = next.gateway.trim();
                 next.gateway = settings::mac(gateway).unwrap_or_else(|| gateway.into());
                 next.port = self.port.trim().parse().unwrap_or(0);
-                if !next.valid() {
-                    self.feedback = tr(
-                        cs,
-                        (
-                            "Check the Home Assistant addresses, gateway MAC and port (1024–65535).",
-                            "Zkontroluj adresy Home Assistantu, MAC brány a port (1024–65535).",
-                        ),
-                    )
-                    .into();
+                if let Err(message) = setup::validate_network(&next, s) {
+                    self.feedback = tr(cs, message).into();
                 } else if self.save(next.clone()) {
                     self.draft = next;
+                    self.setup = setup::Wizard::new(&self.cfg);
                     self.feedback =
                         tr(cs, ("Network settings saved", "Nastavení sítě uloženo")).into();
                 }
@@ -1491,6 +1512,7 @@ impl eframe::App for Desktop {
                             });
                         } else {
                             match self.page {
+                                Page::Help => self.help(ui, &s),
                                 Page::Setup => self.setup_guide(ui, &s),
                                 Page::Encoder => self.encoder(ui, &s),
                                 Page::Pairing => self.pairing(ui, ctx, &s),

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import stat
 import struct
 import subprocess
 import sys
@@ -23,7 +24,67 @@ LAN = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0
 CODECS = {"vaapi": "h264_vaapi", "nvenc": "h264_nvenc", "x264": "libx264"}
 
 
+def guide(mac=False):
+    """Offline help must work without privileges, a running worker or a saved key."""
+    cli = "python3 expander_macos.py" if mac else "sudo immich-expander"
+    setup = cli + " setup" if mac else "sudo python3 install.py"
+    start = (f"Run {cli} serve and keep that Terminal open. Use another Terminal for commands."
+             if mac else "The systemd worker starts automatically. Check sudo systemctl status immich-expander.")
+    print(f"""Immich Expander | {"macOS" if mac else "Linux"} setup and help
+
+1. Use a trusted private LAN. Find the Home Assistant server's LAN IPv4.
+   In the extracted folder run {setup} --assistant HA_IP
+   Replace HA_IP with that address, without http, a hostname or a port.
+   Use --listen PC_IP to select this computer's interface, --port for TCP
+   (default 5050) and --max-jobs 1 to start with a single video.
+2. {start}
+3. Run {cli} pair privately. The code is a reusable secret.
+   Paste it in Immich Expander > Offloading > Devices and pairing > Pair computer.
+   Select this computer > Connection and pairing > Test video.
+4. In Offloading > Encoding rules, add this computer, choose a mode that
+   includes computers and save the rules. Check progress with {cli} status.
+
+Troubleshooting
+  No connection    Check the addresses and TCP port. Permit only Home Assistant
+                   in the LAN firewall. Never forward the port to the internet.
+                   If the PC address, port or codec changed, update the pairing.
+  No new videos    Check both pauses, priority, available slots and the Immich
+                   queue. A lower local job limit wins. The PC needs compatible H.264.
+  Encoder failure  Run {cli} check to test five frames locally.
+  Before updating  Pause new jobs and wait until jobs and transfers are both zero.
+
+Commands: help | guide | status [--json] | check | pair | pause | resume | skip --id ID
+Use {cli} resume to clear the local pause. Clear a remote pause in the add-on.
+Skip affects one active conversion. Keep pairing codes and private paths out of logs.""")
+
+
+def first_run(mac=False):
+    """Never start an installation from redirected input or a default answer."""
+    guide(mac)
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return None
+    try:
+        while True:
+            answer = input("\nHome Assistant LAN IPv4 (Enter to cancel): ").strip()
+            if not answer:
+                return None
+            try:
+                address = lan(answer)
+                break
+            except ValueError:
+                print("Type the private IPv4 address only, for example 10.0.0.10.")
+        effect = "save the configuration" if mac else "enable and start the systemd worker"
+        print(f"Allow Home Assistant at {address} on TCP 5050. Limit this computer to one video.")
+        if input(f"Install the verified encoder and {effect}? [y/N] ").strip().lower() in ("y", "yes"):
+            return address
+    except (EOFError, KeyboardInterrupt):
+        print()
+    return None
+
+
 def lan(value):
+    if not isinstance(value, str):
+        raise ValueError("Choose a private LAN IPv4 address")
     ip = ipaddress.IPv4Address(value)
     if not any(ip in net for net in LAN):
         raise ValueError("Choose a private LAN IPv4 address")
@@ -46,19 +107,24 @@ def replace(path, data):
 
 
 def settings():
-    cfg = json.loads(CONFIG.read_text())
-    lan(cfg["listen"])
-    lan(cfg["assistant"])
-    if cfg["codec"] not in CODECS or not 1024 <= cfg["port"] <= 65535:
-        raise ValueError("Invalid encoder settings")
+    try:
+        cfg = json.loads(CONFIG.read_text())
+    except FileNotFoundError:
+        raise RuntimeError("Client not configured. Run the help command for setup steps.") from None
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("codec"), str) or cfg["codec"] not in CODECS:
+        raise ValueError("Invalid codec in the saved settings. Run help for setup steps.")
+    if lan(cfg.get("listen")) == lan(cfg.get("assistant")):
+        raise ValueError("The encoder and Home Assistant must have different LAN addresses.")
+    if type(cfg.get("port")) is not int or not 1024 <= cfg["port"] <= 65535:
+        raise ValueError("Choose a TCP port from 1024 to 65535.")
     if type(cfg.get("max_jobs",8)) is not int or not 1 <= cfg.get("max_jobs",8) <= 8:
         raise ValueError("max_jobs must be an integer from 1 to 8")
     return cfg
 
 
-def key():
+def key(*, create=True):
     path = STATE / "pairing.key"
-    if not path.exists():
+    if create and not path.exists():
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
@@ -66,8 +132,16 @@ def key():
         else:
             with os.fdopen(fd, "wb") as stream:
                 stream.write(base64.b64encode(secrets.token_bytes(32)))
-    secret = path.read_bytes()
-    if len(base64.b64decode(secret, validate=True)) != 32:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise RuntimeError("Pairing key missing. Check setup and start the encoder before pairing.") from None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+            raise RuntimeError("Expected a private pairing.key file (mode 600). Check the file permissions.")
+        secret = stream.read(45)
+    if len(secret) != 44 or len(base64.b64decode(secret, validate=True)) != 32:
         raise ValueError("Invalid pairing key")
     return secret
 
@@ -269,17 +343,26 @@ def clock(value):
     return "—" if value is None else "%d:%02d" % divmod(max(0, round(value)), 60)
 
 
-def main():
+def main(*, mac=False):
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("command", choices=["serve","status","pair","pause","resume","check","skip"])
+    cli.add_argument("command", nargs="?", default="help",
+                     choices=["help","guide","serve","status","pair","pause","resume","check","skip"],
+                     help="Use help for installation and troubleshooting. Only pair prints the private code.")
     cli.add_argument("--id", help="Transfer ID shown by status")
     cli.add_argument("--json", action="store_true", help="Print machine-readable status")
     args = cli.parse_args()
+    if args.command in ("help", "guide"):
+        guide(mac)
+        return
+    if args.json and args.command != "status" or args.id is not None and args.command != "skip":
+        cli.error("Use --json only with status and --id only with skip.")
     cfg = settings()
     if args.command == "serve":
         asyncio.run(Worker(cfg, key()).serve())
     elif args.command == "pair":
-        secret = (STATE/"pairing.key").read_bytes().decode()
+        secret = key(create=False).decode("ascii")
+        if sys.stdout.isatty():
+            print("Private pairing code. Paste only into your trusted Immich Expander add-on.", file=sys.stderr)
         value = f"{cfg['listen']}:{cfg['port']}|{secret}|{cfg['codec']}"
         print("VT3." + base64.b64encode(value.encode()).decode())
     elif args.command == "check":
@@ -294,12 +377,19 @@ def main():
             marker.unlink(missing_ok=True)
             print("Local pause cleared.")
     else:
-        value = json.loads((RUN / "status.json").read_text())
-        if time.time() - value["timestamp"] > 8:
-            raise RuntimeError("Service status is stale")
+        hint = ("Run python3 expander_macos.py serve in another Terminal." if mac else
+                "Check sudo systemctl status immich-expander and sudo journalctl -u immich-expander.")
+        try:
+            value = json.loads((RUN / "status.json").read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            raise RuntimeError("No current encoder status. " + hint) from None
+        if (not isinstance(value, dict) or type(value.get("timestamp")) not in (int, float)
+                or not -1 <= time.time() - value["timestamp"] <= 8):
+            raise RuntimeError("Service status is stale. " + hint)
         if args.command=="skip":
             view=value["activity"]
-            jobs=[v for v in view.get("videos", []) if v.get("canSkip") and (args.id is None or v["id"]==args.id)]
+            jobs=[v for v in view.get("videos", []) if v.get("canSkip") and not v.get("skipping")
+                  and (args.id is None or v["id"]==args.id)]
             if not value["connected"] or view.get("skipProtocol")!=1 or len(jobs)!=1:
                 raise RuntimeError("Choose one active transfer from status with --id")
             token=bytes.fromhex(jobs[0]["id"])
@@ -330,5 +420,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except PermissionError:
+        sys.exit("Access denied. Use sudo immich-expander for local service controls.")
+    except (KeyError, TypeError):
+        sys.exit("Invalid client settings or status. Run immich-expander help.")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         sys.exit(str(exc))

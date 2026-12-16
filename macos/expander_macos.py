@@ -75,12 +75,26 @@ def local_address(assistant):
 
 def setup(arch, argv):
     parser = argparse.ArgumentParser(prog="expander_macos.py setup")
-    parser.add_argument("--assistant", required=True, type=expander.lan, help="Home Assistant LAN IPv4")
+    parser.add_argument("--assistant", type=expander.lan, help="Home Assistant LAN IPv4")
     parser.add_argument("--listen", type=expander.lan, help="This Mac's LAN IPv4 (default: route to Home Assistant)")
-    parser.add_argument("--port", type=int, default=5050)
-    parser.add_argument("--max-jobs", type=int, choices=range(1, 9), default=1)
+    parser.add_argument("--port", type=int, help="TCP port (initially 5050)")
+    parser.add_argument("--max-jobs", type=int, choices=range(1, 9), help="Local job limit (initially 1)")
     parser.add_argument("--archive", type=Path, help="Official macOS v7.0.0 server ZIP for offline setup")
     args = parser.parse_args(argv)
+    previous = expander.settings() if expander.CONFIG.exists() else {}
+    if not previous and not argv:
+        args.assistant = expander.first_run(mac=True)
+        if not args.assistant and sys.stdin.isatty() and sys.stdout.isatty():
+            print("Setup cancelled. No encoder or configuration installed.")
+            return
+    args.assistant = args.assistant or previous.get("assistant")
+    if not args.assistant:
+        parser.error("Supply --assistant with the Home Assistant LAN IPv4 address.")
+    if args.port is None:
+        args.port = previous.get("port", 5050)
+    args.max_jobs = args.max_jobs or previous.get("max_jobs", 1)
+    if not args.listen and args.assistant == previous.get("assistant"):
+        args.listen = previous.get("listen")
     if not args.listen:
         args.listen = local_address(args.assistant)
     if not 1024 <= args.port <= 65535 or args.listen == args.assistant:
@@ -90,15 +104,22 @@ def setup(arch, argv):
     cfg = dict(assistant=args.assistant, listen=args.listen, port=args.port,
                max_jobs=args.max_jobs, codec="x264")
     expander.replace(expander.CONFIG, json.dumps(cfg).encode())
-    print("H.264 CPU encoder ready. Run 'python3 expander_macos.py pair', then 'python3 expander_macos.py serve'.")
+    print(f"H.264 CPU encoder ready on {args.listen}:{args.port}.")
+    print("Run python3 expander_macos.py serve. In a second Terminal run python3 expander_macos.py pair privately.")
+    print("Open Offloading > Devices and pairing > Pair computer, test a video, then save Encoding rules.")
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
-        print(__doc__)
+    command = sys.argv[1] if len(sys.argv) > 1 else None
+    fresh = not (Path.home() / ".immich-expander" / "config.json").exists()
+    if command in ("-h", "--help", "guide", "help") or (not command and (
+            not fresh or not sys.stdin.isatty() or not sys.stdout.isatty() or platform.system() != "Darwin")):
+        expander.guide(mac=True)
         print("setup --assistant HA_IP [--listen MAC_IP] [--port 5050] [--max-jobs 1] [--archive ZIP]")
-        print("pair | serve | check | status [--json] | pause | resume | skip [--id ID] | smoke-test")
+        print("smoke-test checks the encoder in a temporary directory.")
         return
+    if command == "setup" and any(arg in ("-h", "--help") for arg in sys.argv[2:]):
+        return setup(None, sys.argv[2:])
     if platform.system() != "Darwin" or os.geteuid() == 0:
         raise RuntimeError("Run as a regular macOS user without sudo.")
     import fcntl
@@ -115,20 +136,20 @@ def main():
     root.mkdir(mode=0o700, exist_ok=True)
     if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
         raise RuntimeError(f"Expected a private directory owned by you (mode 700): {root}")
-    if sys.argv[1] in ("setup", "serve"):
+    if command in (None, "setup", "serve"):
         with (root / "worker.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise RuntimeError("An encoder or setup is already running. Stop it with Ctrl+C first.") from None
-            if sys.argv[1] == "setup":
+            if command in (None, "setup"):
                 return setup(arch, sys.argv[2:])
             if expander.CONFIG.exists():
                 print("Starting the encoder. Keep this window open. Press Ctrl+C to stop.")
-                return expander.main()
+                return expander.main(mac=True)
     if not expander.CONFIG.exists():
         raise RuntimeError("Run 'python3 expander_macos.py setup --help' first.")
-    expander.main()
+    expander.main(mac=True)
 
 
 if __name__ == "__main__":
@@ -136,5 +157,7 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         pass
+    except (KeyError, TypeError):
+        sys.exit("Invalid client settings or status. Run python3 expander_macos.py help.")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
         sys.exit(str(exc))

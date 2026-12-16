@@ -15,7 +15,7 @@ import time
 import urllib.request
 import zipfile
 
-from expander import CONFIG, CODECS, RUN, lan, probe, replace
+from expander import CONFIG, CODECS, RUN, first_run, guide, lan, probe, replace
 
 SOURCE = Path(__file__).resolve().parent
 ROOT = Path("/opt/immich-expander-linux")
@@ -83,27 +83,38 @@ def select_encoder(requested, directory):
 
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--guide", action="store_true", help="Show setup and troubleshooting without installing")
     parser.add_argument("--listen", type=lan, help="Local LAN IPv4, detected from the route by default")
-    parser.add_argument("--assistant", type=lan, help="Home Assistant LAN IPv4, required on first install")
+    parser.add_argument("--assistant", type=lan, help="Home Assistant LAN IPv4, required for unattended first install")
     parser.add_argument("--port", type=int, help="Listening TCP port (default 5050)")
     parser.add_argument("--codec", choices=["auto", *CODECS], help="Default on first install: auto")
     parser.add_argument("--max-jobs", type=int, choices=range(1, 9), help="Local limit for simultaneous videos")
     parser.add_argument("--archive", type=Path, help="Use a previously downloaded official ZIP")
     args = parser.parse_args()
+    if args.guide:
+        guide()
+        parser.exit()
     if sys.platform != "linux" or not Path("/run/systemd/system").is_dir():
         parser.error("Use a Linux host running systemd.")
     if os.geteuid() != 0:
         parser.error("Run with sudo.")
     previous = json.loads(CONFIG.read_text()) if CONFIG.is_file() else {}
+    if not isinstance(previous, dict):
+        parser.error("Expected an object in the saved client settings.")
     args.assistant = args.assistant or previous.get("assistant")
+    if not args.assistant and not previous and len(sys.argv)==1:
+        args.assistant = first_run()
+        if not args.assistant and sys.stdin.isatty() and sys.stdout.isatty():
+            parser.exit(0, "Setup cancelled. No changes made.\n")
     if not args.assistant:
         parser.error("Supply --assistant with the Home Assistant LAN IPv4 address.")
     args.assistant = lan(args.assistant)
-    args.listen = lan(args.listen or previous.get("listen") or local_address(args.assistant))
+    saved_listen = previous.get("listen") if args.assistant == previous.get("assistant") else None
+    args.listen = lan(args.listen or saved_listen or local_address(args.assistant))
     if args.listen == args.assistant:
         parser.error("The encoder and Home Assistant must have different LAN addresses.")
     args.port = previous.get("port", 5050) if args.port is None else args.port
-    if not 1024 <= args.port <= 65535:
+    if type(args.port) is not int or not 1024 <= args.port <= 65535:
         parser.error("Choose a TCP port from 1024 to 65535.")
     args.codec = args.codec or previous.get("codec", "auto")
     args.max_jobs = args.max_jobs or previous.get("max_jobs", 8 if previous else 1)
@@ -133,15 +144,15 @@ def install():
             with archive.open("rb") as stream:
                 for block in iter(lambda: stream.read(1024*1024), b""):
                     digest.update(block)
-            if digest.hexdigest() != HASHES[arch]:
-                raise ValueError("Encoder archive checksum mismatch")
-            directory = stage / "encoder"
-            directory.mkdir(mode=0o755)
-            with zipfile.ZipFile(archive) as package:
-                for name in ("ffmpeg", "ffprobe", "ffmpeg-over-ip-server", "LICENSE", "LICENSE.ffmpeg"):
-                    with package.open(name) as src, (directory/name).open("wb") as out:
-                        shutil.copyfileobj(src, out)
-                    (directory/name).chmod(0o644 if name.startswith("LICENSE") else 0o755)
+                if digest.hexdigest() != HASHES[arch]:
+                    raise ValueError("Encoder archive checksum mismatch")
+                directory = stage / "encoder"
+                directory.mkdir(mode=0o755)
+                with zipfile.ZipFile(stream) as package:
+                    for name in ("ffmpeg", "ffprobe", "ffmpeg-over-ip-server", "LICENSE", "LICENSE.ffmpeg"):
+                        with package.open(name) as src, (directory/name).open("xb") as out:
+                            shutil.copyfileobj(src, out)
+                        (directory/name).chmod(0o644 if name.startswith("LICENSE") else 0o755)
             directory.rename(release)
     codec, access = select_encoder(args.codec, release)
     status = RUN / "status.json"
@@ -180,7 +191,8 @@ def install():
             current = {}
         if current.get("timestamp", 0) >= started and current.get("codec") == codec:
             print(f"Encoder ready on {args.listen}:{args.port} ({codec}, {arch}).")
-            print("Run sudo immich-expander pair and paste the private code in Immich Expander → Pairing.")
+            print("Run sudo immich-expander pair privately. In Immich Expander, open Offloading > Devices and pairing > Pair computer.")
+            print("Run Test video, then save Encoding rules. For troubleshooting, run immich-expander help.")
             return
         time.sleep(0.25)
     raise RuntimeError("The service did not report readiness. Check journalctl -u immich-expander.")

@@ -1,6 +1,6 @@
 # Immich Expander for Linux
 
-[All clients](https://github.com/Jirkas-prog/immich-expander-clients) · [Home Assistant app](https://github.com/Jirkas-prog/home-assistant-addons/tree/main/video_tunnel) · [Releases](https://github.com/Jirkas-prog/immich-expander-clients/releases) · [Download 0.9.3](https://github.com/Jirkas-prog/home-assistant-addons/releases/download/immich-expander-desktop-v0.9.3/Immich-Expander-0.9.3-Linux.zip)
+[All clients](https://github.com/Jirkas-prog/immich-expander-clients) · [Home Assistant app](https://github.com/Jirkas-prog/home-assistant-addons/tree/main/video_tunnel) · [Releases](https://github.com/Jirkas-prog/immich-expander-clients/releases) · [Download 0.10.0](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.0/Immich-Expander-0.10.0-Linux.zip)
 
 This terminal client runs on **Linux x86-64 or ARM64**, with systemd, Python 3.10+ and Immich Expander 0.9.0+ on Home Assistant. A CPU is enough. On first installation the installer tests five frames with NVIDIA NVENC, then VA-API and finally software x264. It saves the first working H.264 encoder. Each service start checks the selected encoder again.
 
@@ -10,16 +10,30 @@ This terminal client runs on **Linux x86-64 or ARM64**, with systemd, Python 3.1
 
 ## Install and pair
 
-Run these commands from the extracted Linux client folder. Enter Home Assistant's private LAN IPv4 address when prompted. The installer finds the local address through the network route to Home Assistant and checks that the service starts. Reserve this PC's address on the router so its pairing continues to work.
+Open a terminal in the extracted folder. Run `python3 install.py --guide` for offline help. On a new machine, `sudo python3 install.py` opens the interactive setup guide. Enter the private LAN IPv4 address of Home Assistant and confirm the installation. Press Enter without typing an address to cancel. The installer finds the local address from the route to Home Assistant and checks that the service starts. Reserve both addresses on the router.
+
+For unattended setup, supply `--assistant` explicitly. Replace the example address with your Home Assistant IPv4.
 
 ```sh
-read -r -p "Home Assistant LAN IPv4: " HOME_ASSISTANT_LAN_IP
-sudo python3 install.py --assistant "$HOME_ASSISTANT_LAN_IP"
+sudo python3 install.py --assistant 10.0.0.10
 sudo immich-expander status
+```
+
+In a private terminal, request the reusable pairing code. Keep it out of shell logs and screenshots.
+
+```sh
 sudo immich-expander pair
 ```
 
-In **Immich Expander → Pairing → Pair computer**, paste the private pairing code and name the computer. **Test video** sends a one-second clip, reads the returned MP4 and verifies all twelve frames. Choose **Offloading → Video encoding**, add the computer at the desired priority and save. An existing Windows computer can retain first priority. The Linux client accepts requests only from the configured Home Assistant IP. Permit that source IP to reach the configured TCP port in the host firewall. Use a trusted LAN for media transport. The key stays in the service's private state directory during upgrades.
+In **Immich Expander → Offloading → Devices and pairing → Pair computer**, paste the private pairing code and name the computer. Select the device and open **Connection and pairing → Test video** to verify a one-second clip. Choose **Offloading → Encoding rules**, add this computer, choose a mode that includes computers and save the rules. An existing Windows computer can retain first priority. Permit only the configured Home Assistant source IP in the host firewall. Use a trusted LAN for media transport. The key stays in the service's private state directory during upgrades.
+
+## Help and troubleshooting
+
+Run `immich-expander help` at any time, including before pairing.
+
+- **Service offline** — Check `sudo systemctl status immich-expander` and `sudo journalctl -u immich-expander`. Check the LAN addresses and TCP port. Do not forward the port to the internet.
+- **Paired but idle** — Inspect `sudo immich-expander status`, both pause flags, the priority order, the queue and the available slots. Use `sudo immich-expander resume` for a local pause. Clear a remote pause in the add-on.
+- **Encoder failure** — Use `sudo immich-expander check`. If a driver stopped working, wait until idle and rerun the installer with `--codec auto`. Update the credential in the add-on if the encoder changed.
 
 ## Configure and update
 

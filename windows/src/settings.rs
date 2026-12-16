@@ -55,6 +55,8 @@ pub struct Settings {
     #[serde(default)]
     pub setup_pending: bool,
     #[serde(default)]
+    pub setup_deferred: bool,
+    #[serde(default)]
     pub performance: Performance,
     #[serde(default = "default_limit")]
     pub max_jobs: usize,
@@ -78,6 +80,7 @@ impl Default for Settings {
         Self {
             performance: Performance::default(),
             setup_pending: true,
+            setup_deferred: false,
             max_jobs: 1,
             enabled: true,
             drain: false,
@@ -100,6 +103,14 @@ pub fn mac(value: &str) -> Option<String> {
     (s.len() == 12 && s.bytes().all(|b| b.is_ascii_hexdigit())).then_some(s)
 }
 impl Settings {
+    pub fn needs_guide(&self) -> bool {
+        self.setup_pending && !self.setup_deferred
+    }
+
+    pub fn start_hidden(&self, tray: bool, test_peer: bool) -> bool {
+        test_peer || (tray && !self.needs_guide())
+    }
+
     pub fn valid(&self) -> bool {
         (1..=8).contains(&self.max_jobs)
             && self.performance.valid()
@@ -114,7 +125,11 @@ impl Settings {
             && matches!(self.language.as_str(), "" | "en" | "cs")
     }
     pub fn load() -> io::Result<Self> {
-        let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(KEY)?;
+        let key = match RegKey::predef(HKEY_CURRENT_USER).open_subkey(KEY) {
+            Ok(key) => key,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
         match key.get_value::<String, _>("DesktopSettings") {
             Ok(raw) => {
                 let v: Self = serde_json::from_str(&raw)?;
@@ -156,7 +171,11 @@ impl Settings {
     }
 }
 pub fn autostart() -> io::Result<bool> {
-    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN)?;
+    let key = match RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN) {
+        Ok(key) => key,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
     match key.get_value::<String, _>(ENTRY) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -210,6 +229,15 @@ fn dpapi(input: &[u8], protect: bool) -> io::Result<Vec<u8>> {
         Ok(result)
     }
 }
+// Diagnostics must never create a new identity for an unpaired installation.
+pub fn pairing_readable() -> bool {
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(KEY)
+        .and_then(|key| key.get_raw_value("Pairing"))
+        .and_then(|value| dpapi(&value.bytes, false))
+        .is_ok_and(|bytes| bytes.len() == 32)
+}
+
 pub fn secret() -> io::Result<String> {
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(KEY)?;
     let raw = match key.get_raw_value("Pairing") {
@@ -269,14 +297,33 @@ mod tests {
         assert!(fresh.valid());
     }
     #[test]
+    fn setup_visibility_survives_tray_launch_and_explicit_deferral() {
+        let mut cfg = Settings::default();
+        assert!(!cfg.start_hidden(true, false));
+        assert!(cfg.start_hidden(false, true));
+        cfg.language = "cs".into();
+        assert!(!cfg.start_hidden(true, false));
+        cfg.setup_deferred = true;
+        let mut restored: Settings =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(restored.setup_pending && !restored.needs_guide());
+        assert!(restored.start_hidden(true, false));
+        assert!(!restored.start_hidden(false, false));
+        restored.setup_deferred = false;
+        restored.setup_pending = false;
+        assert!(restored.start_hidden(true, false));
+    }
+    #[test]
     fn existing_settings_keep_their_limits_and_activity_policy() {
         let mut old = serde_json::to_value(Settings::default()).unwrap();
         old.as_object_mut().unwrap().remove("performance");
         old.as_object_mut().unwrap().remove("setup_pending");
+        old.as_object_mut().unwrap().remove("setup_deferred");
         old["max_jobs"] = 4.into();
         let mut cfg: Settings = serde_json::from_value(old).unwrap();
         assert_eq!(cfg.max_jobs, 4);
         assert!(!cfg.setup_pending);
+        assert!(cfg.start_hidden(true, false));
         assert_eq!(cfg.performance.limits.cpu_percent, 100);
         assert!(!cfg.performance.waiting(0));
         cfg.performance.limits.idle_seconds = 60;

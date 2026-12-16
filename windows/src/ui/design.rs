@@ -47,12 +47,13 @@ pub(super) fn configure(ctx: &egui::Context) {
 }
 
 #[derive(Clone, Copy)]
-enum Glyph {
+pub(super) enum Glyph {
     Video,
     Pair,
     Network,
     Gear,
     Guide,
+    Help,
     Search,
     Close,
     Chip,
@@ -141,6 +142,19 @@ fn draw(ui: &Ui, center: egui::Pos2, glyph: Glyph, color: C) {
             ring(0., 0., 9.);
             p.circle_filled(at(0., -4.), 1.2, color);
             path(&[(-2., -0.5), (0., -0.5), (0., 4.), (2., 4.)]);
+        }
+        Glyph::Help => {
+            ring(0., 0., 9.);
+            path(&[
+                (-3., -3.),
+                (-2., -5.),
+                (1., -5.),
+                (3., -3.),
+                (3., -1.),
+                (0., 1.),
+                (0., 2.),
+            ]);
+            p.circle_filled(at(0., 5.), 1.1, color);
         }
         Glyph::Search => {
             ring(-1.5, -1.5, 5.8);
@@ -320,6 +334,7 @@ pub(super) fn chrome(
                 (Page::Network, Glyph::Network, ("Network", "Síť")),
                 (Page::Settings, Glyph::Gear, ("Settings", "Nastavení")),
                 (Page::Setup, Glyph::Guide, ("Setup guide", "Průvodce")),
+                (Page::Help, Glyph::Help, ("Help", "Nápověda")),
             ] {
                 let label = tr(cs, words);
                 let active = *page == target;
@@ -435,6 +450,10 @@ pub(super) enum Group {
     General,
 }
 impl Group {
+    pub(super) fn section(self) -> Section {
+        self.description().0
+    }
+
     pub const ALL: [Group; 6] = [
         Self::Discovery,
         Self::Profiles,
@@ -604,12 +623,23 @@ pub(super) fn group(
     ui: &mut Ui,
     cs: bool,
     group: Group,
-    mut open: bool,
+    open: bool,
     body: impl FnOnce(&mut Ui),
 ) -> bool {
     let (_, glyph, title, description, _) = group.description();
-    let title = tr(cs, title);
-    let desc = tr(cs, description);
+    panel(ui, glyph, tr(cs, title), tr(cs, description), open, |ui| {
+        ui.push_id(group as usize, body);
+    })
+}
+
+pub(super) fn panel(
+    ui: &mut Ui,
+    glyph: Glyph,
+    title: &str,
+    desc: &str,
+    mut open: bool,
+    body: impl FnOnce(&mut Ui),
+) -> bool {
     egui::Frame::new()
         .fill(BG)
         .stroke(Stroke::new(
@@ -664,7 +694,7 @@ pub(super) fn group(
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.separator();
-                        ui.push_id(group as usize, body);
+                        body(ui);
                     });
             }
         });
