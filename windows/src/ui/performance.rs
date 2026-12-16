@@ -55,7 +55,8 @@ pub(super) fn choose(
     ui.horizontal_wrapped(|ui| {
         ui.add_sized([108., 28.], egui::Label::new(RichText::new(label).strong()));
         egui::ComboBox::from_id_salt(("codec", codec as u8, extra))
-            .width((ui.available_width() - 10.).max(210.))
+            .width((ui.available_width() - 10.).max(190.))
+            .truncate()
             .selected_text(text)
             .show_ui(ui, |ui| {
                 ui.selectable_value(selected, String::new(), default);
@@ -124,36 +125,23 @@ impl Desktop {
 
     pub(super) fn preferences(&mut self, ui: &mut Ui, s: &Status) {
         let cs = self.cs();
-        ui.horizontal_wrapped(|ui| {
-            for (section, words) in [
-                (Section::Hardware, ("Hardware", "Hardware")),
-                (Section::Limits, ("Performance & idle", "Výkon a nečinnost")),
-                (Section::General, ("General", "Obecné")),
-            ] {
-                let active = self.section == section;
-                let label = RichText::new(tr(cs, words)).size(15.);
-                if ui
-                    .selectable_label(
-                        active,
-                        if active {
-                            label.strong().color(ACC)
-                        } else {
-                            label.color(DIM)
-                        },
-                    )
-                    .clicked()
-                {
-                    self.section = section;
-                    self.feedback.clear();
-                }
-            }
-        });
-        ui.add_space(3.);
+        use super::design::Group;
         let mut perf = self.cfg.performance.clone();
-        match self.section {
-            Section::General => self.general(ui),
-            Section::Hardware => self.hardware(ui, s, &mut perf),
-            Section::Limits => self.limits(ui, s, &mut perf),
+        let visible = design::groups(
+            ui,
+            cs,
+            &mut self.section,
+            &mut self.search,
+            &mut self.expanded,
+        );
+        for group in visible {
+            let open = self.expanded[group as usize];
+            self.expanded[group as usize] = design::group(ui, cs, group, open, |ui| match group {
+                Group::Discovery => self.hardware(ui, s),
+                Group::Profiles => self.profiles(ui, s, &mut perf),
+                Group::Cpu | Group::Gpu | Group::Idle => self.limits(ui, s, &mut perf, group),
+                Group::General => self.general(ui),
+            });
         }
         if perf != self.cfg.performance {
             let mut cfg = self.cfg.clone();
@@ -165,9 +153,9 @@ impl Desktop {
         }
     }
 
-    fn hardware(&mut self, ui: &mut Ui, s: &Status, perf: &mut Performance) {
+    fn hardware(&mut self, ui: &mut Ui, s: &Status) {
         let cs = self.cs();
-        card(ui, |ui| {
+        ui.scope(|ui| {
             ui.horizontal_wrapped(|ui| {
                 metric_icon(ui, MetricIcon::Encoder, ACC);
                 title(ui, tr(cs, ("Available encoders", "Dostupné kodéry")));
@@ -221,7 +209,7 @@ impl Desktop {
                             ui.allocate_exact_size(egui::vec2(61., 24.), egui::Sense::hover());
                         ui.painter().rect_filled(
                             rect,
-                            4.,
+                            12.,
                             color.gamma_multiply(if ok { 0.14 } else { 0.06 }),
                         );
                         let text = if ok { codec.label() } else { "—" };
@@ -248,10 +236,23 @@ impl Desktop {
                 });
             }
         });
+    }
+    fn profiles(&mut self, ui: &mut Ui, s: &Status, perf: &mut Performance) {
+        let cs = self.cs();
         let Some(inv) = &s.inventory else {
+            hint(
+                ui,
+                tr(
+                    cs,
+                    (
+                        "Scan for available encoders under Hardware first.",
+                        "Nejdřív v části Hardware vyhledej dostupné kodéry.",
+                    ),
+                ),
+            );
             return;
         };
-        card(ui, |ui| {
+        ui.scope(|ui| {
             title(
                 ui,
                 tr(
@@ -315,15 +316,14 @@ impl Desktop {
         });
     }
 
-    fn limits(&mut self, ui: &mut Ui, s: &Status, perf: &mut Performance) {
+    fn limits(&mut self, ui: &mut Ui, s: &Status, perf: &mut Performance, group: design::Group) {
         let cs = self.cs();
         let limits = &mut perf.limits;
         if let Some(error) = &s.error {
             ui.colored_label(WARN, error);
         }
         let total = s.inventory.as_ref().map_or(0, |i| i.cores());
-        card(ui, |ui| {
-            title(ui, tr(cs, ("CPU budget", "Využití procesoru")));
+        if group == design::Group::Cpu {
             if let Some(inv) = &s.inventory {
                 hint(
                     ui,
@@ -370,8 +370,7 @@ impl Desktop {
                 });
             }
             hint(ui,tr(cs,("Windows enforces these limits across all conversions on this PC. Changes apply immediately.","Windows omezuje všechny převody tohoto klienta dohromady. Změny platí ihned.")));
-        });
-        card(ui, |ui| {
+        } else if group == design::Group::Gpu {
             ui.horizontal_wrapped(|ui| {
                 title(ui, tr(cs, ("GPU video engine", "Grafický kodér")));
                 if let Some(p) = s.report.gpu_percent {
@@ -396,9 +395,7 @@ impl Desktop {
                     ),
                 );
             }
-        });
-        card(ui, |ui| {
-            title(ui, tr(cs, ("When to encode", "Kdy kódovat")));
+        } else {
             let mut enabled = limits.idle_seconds > 0;
             if ui
                 .checkbox(
@@ -474,7 +471,7 @@ impl Desktop {
                     ),
                 );
             }
-        });
+        }
     }
 }
 fn slider(ui: &mut Ui, label: &str, value: &mut u8) {

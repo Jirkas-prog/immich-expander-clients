@@ -1,10 +1,10 @@
 # Immich Expander for Windows
 
-Immich Expander 0.9.1 runs in the notification area on Windows 10/11 x64. Home Assistant assigns videos by priority and available capacity. This PC decides when to accept work and which GPU or CPU encoder to use. Immich controls the output codec, resolution and bitrate.
+Immich Expander 0.9.2 runs in the notification area on Windows 10/11 x64. Home Assistant assigns videos by priority and available capacity. This PC decides when to accept work and which GPU or CPU encoder to use. Immich controls the output codec, resolution and bitrate.
 
 ## Install
 
-Download [Immich Expander Setup for Windows x64](https://github.com/Jirkas-prog/home-assistant-addons/releases/download/immich-expander-desktop-v0.9.1/Immich-Expander-0.9.1-Windows-x64-Setup.exe) and run it under your own Windows account. The installer includes the encoder, verifies the files and creates a Start menu shortcut. No NVIDIA card, Rust installation or separate FFmpeg download is required. The graphical interface needs a working OpenGL graphics driver. This build targets Windows 10 and 11 on x86-64.
+Download [Immich Expander Setup for Windows x64](https://github.com/Jirkas-prog/home-assistant-addons/releases/download/immich-expander-desktop-v0.9.2/Immich-Expander-0.9.2-Windows-x64-Setup.exe) and run it under your own Windows account. The installer includes the encoder, verifies the files and creates a Start menu shortcut. No NVIDIA card, Rust installation or separate FFmpeg download is required. The graphical interface needs a working OpenGL graphics driver. This build targets Windows 10 and 11 on x86-64.
 
 1. Choose English or Czech. **Setup guide → Hardware** runs local test encodes. Leave H.264 on Auto or select a verified encoder. A new computer starts with one concurrent video.
 2. In **Network**, enter your Home Assistant host’s private IPv4 address without a port. Choose its network or use its Tailscale address. The wizard restricts new connections to that host.
@@ -59,7 +59,7 @@ With Immich Expander 0.10.0 or later, **Encoder → Video progress → Skip vide
 
 ## Verify
 
-From PowerShell in the installation directory, run `.\VideoTunnel.exe --hardware | Out-String` for a fresh hardware and codec report or `.\VideoTunnel.exe --diagnose | Out-String` for the network policy and endpoint. Rates measure FFmpeg tunnel bytes. Status polling is excluded. Connection checks do not count as active video conversions. Home Assistant contact expires after 18 seconds without an authenticated status exchange.
+From PowerShell in the installation directory, run `.\VideoTunnel.exe --hardware | Out-String` for a fresh hardware and codec report or `.\VideoTunnel.exe --diagnose | Out-String` for the network policy and endpoint. Rates measure FFmpeg tunnel bytes. Status polling is excluded. Connection checks do not count as active video conversions. After 18 seconds without a progress update, the last verified position remains visible while the same video sessions are active. A delayed reading cannot be skipped and has no time estimate. A change of sessions or a confirmed empty list clears it. Display retention is bounded to 10 minutes without contact and 30 minutes per snapshot.
 
 From the source directory, run `cargo test --release --locked` for the automated tests. To test reopening and concurrent launches on the interactive Windows desktop, set `EXPANDER_INTERACTIVE_EXE` to the installed executable and run `cargo test --release --test window_lifecycle -- --ignored`. This opens the client, closes it to the tray, launches it six times, and exercises the tray click callback.
 

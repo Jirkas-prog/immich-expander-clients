@@ -1,6 +1,7 @@
+mod design;
 mod performance;
 mod setup;
-use crate::telemetry::Activity;
+use crate::telemetry::Sample;
 use crate::{
     firewall::{
         self, Action as FirewallAction, Endpoint as FirewallEndpoint, State as FirewallState,
@@ -27,12 +28,12 @@ use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
 
-const BG: C = C::from_rgb(17, 20, 26);
-const PANEL: C = C::from_rgb(26, 31, 40);
-const EDGE: C = C::from_rgb(53, 61, 75);
+const BG: C = C::BLACK;
+const PANEL: C = C::from_rgb(23, 23, 23);
+const EDGE: C = C::from_rgb(40, 54, 68);
 const TEXT: C = C::from_rgb(237, 241, 249);
 const DIM: C = C::from_rgb(169, 181, 201);
-const ACC: C = C::from_rgb(180, 198, 255);
+const ACC: C = C::from_rgb(173, 207, 255);
 const GOOD: C = C::from_rgb(129, 221, 177);
 type Pair = (&'static str, &'static str);
 fn tr(cs: bool, words: Pair) -> &'static str {
@@ -52,6 +53,7 @@ enum Page {
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
+    All,
     Hardware,
     Limits,
     General,
@@ -199,6 +201,8 @@ pub struct Desktop {
     page: Page,
     setup: setup::Wizard,
     section: Section,
+    search: String,
+    expanded: [bool; 6],
     first: bool,
     hidden: bool,
     startup_frame: bool,
@@ -220,23 +224,7 @@ impl Desktop {
         hidden: bool,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let ctx = &cc.egui_ctx;
-        let mut v = egui::Visuals::dark();
-        v.panel_fill = BG;
-        v.window_fill = PANEL;
-        v.override_text_color = Some(TEXT);
-        v.faint_bg_color = PANEL;
-        v.extreme_bg_color = C::from_rgb(14, 18, 24);
-        v.selection.bg_fill = C::from_rgb(61, 79, 122);
-        v.widgets.inactive.bg_fill = C::from_rgb(41, 49, 62);
-        v.widgets.inactive.weak_bg_fill = C::from_rgb(41, 49, 62);
-        v.widgets.hovered.bg_fill = C::from_rgb(58, 70, 89);
-        v.widgets.noninteractive.bg_stroke.color = EDGE;
-        ctx.set_visuals(v);
-        ctx.style_mut(|s| {
-            s.spacing.item_spacing = egui::vec2(10., 9.);
-            s.spacing.button_padding = egui::vec2(13., 7.);
-            s.spacing.interact_size.y = 30.;
-        });
+        design::configure(ctx);
         let (tx, rx) = mpsc::channel();
         let window = AppWindow::from_context(cc)?;
         let tray = Tray::new(ctx, &tx, window)?;
@@ -284,7 +272,9 @@ impl Desktop {
                 Page::Encoder
             },
             setup: setup::Wizard::new(&cfg),
-            section: Section::Hardware,
+            section: Section::All,
+            search: String::new(),
+            expanded: [false; 6],
             first: cfg.language.is_empty(),
             hidden,
             startup_frame: true,
@@ -365,8 +355,15 @@ impl Desktop {
                         "Dokončují se rozpracované převody",
                     ),
                 }
+            } else if delayed(&s.traffic) {
+                (
+                    "Encoding · progress delayed",
+                    "Kódování · průběh má zpoždění",
+                )
             } else if s.traffic.jobs > 0 {
                 ("Encoding video", "Probíhá kódování")
+            } else if full(s, self.cfg.max_jobs) {
+                ("All slots in use", "Všechna místa obsazena")
             } else if s.ready {
                 ("Ready to encode", "Připraven ke kódování")
             } else {
@@ -414,79 +411,106 @@ impl Desktop {
                 );
             }
             ui.separator();
-            row(
-                ui,
-                tr(cs, ("Connection", "Spojení")),
-                if self.cfg.peer.is_empty() {
-                    "LAN"
-                } else {
-                    "Tailscale"
-                },
-            );
-            row(
-                ui,
-                tr(cs, ("Computer address", "Adresa počítače")),
-                &s.address
-                    .map_or("—".into(), |a| format!("{}:{}", a, self.cfg.port)),
-            );
+            let kind = if self.cfg.peer.is_empty() {
+                "LAN"
+            } else {
+                "Tailscale"
+            };
+            let endpoint = s
+                .address
+                .map_or("—".into(), |a| format!("{a}:{}", self.cfg.port));
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(DIM, format!("{kind}  ·  {endpoint}"));
+                if let Some(age) = s.traffic.contact_age_secs {
+                    ui.colored_label(
+                        DIM,
+                        format!(
+                            "{} {}",
+                            tr(cs, ("Last contact", "Poslední spojení")),
+                            ago(age, cs)
+                        ),
+                    );
+                }
+            });
+            let online = if s.traffic.connected {
+                ("Connected", "Připojeno")
+            } else if s.traffic.jobs > 0 {
+                ("Updates delayed", "Údaje mají zpoždění")
+            } else {
+                ("No recent contact", "Bez aktuálního spojení")
+            };
+            let intake = if s.ready {
+                ("Ready", "Připraven")
+            } else if full(s, self.cfg.max_jobs) {
+                ("At capacity", "Plně obsazeno")
+            } else if s.waiting {
+                ("Waiting for idle", "Čeká na nečinnost")
+            } else if s.admission.is_some_and(|(l, r, _)| l || r)
+                && !s.missing_encoder
+                && s.error.is_none()
+            {
+                ("Paused", "Pozastaveno")
+            } else {
+                ("Unavailable", "Nedostupný")
+            };
+            let contact = |ui: &mut Ui| {
+                metric(
+                    ui,
+                    MetricIcon::Link,
+                    "Home Assistant",
+                    tr(cs, online),
+                    if s.traffic.connected { GOOD } else { DIM },
+                )
+            };
+            let ready = |ui: &mut Ui| {
+                metric(
+                    ui,
+                    MetricIcon::Encoder,
+                    tr(cs, ("New jobs", "Nové úlohy")),
+                    tr(cs, intake),
+                    if s.ready { GOOD } else { ACC },
+                )
+            };
+            let receive = |ui: &mut Ui| {
+                metric(
+                    ui,
+                    MetricIcon::Receive,
+                    tr(cs, ("Receiving", "Příjem")),
+                    &rate(s.traffic.rx, cs),
+                    GOOD,
+                )
+            };
+            let send = |ui: &mut Ui| {
+                metric(
+                    ui,
+                    MetricIcon::Send,
+                    tr(cs, ("Sending", "Odesílání")),
+                    &rate(s.traffic.tx, cs),
+                    ACC,
+                )
+            };
+            if ui.available_width() >= 555. {
+                ui.columns(2, |cols| {
+                    contact(&mut cols[0]);
+                    ready(&mut cols[1]);
+                    receive(&mut cols[0]);
+                    send(&mut cols[1]);
+                });
+            } else {
+                contact(ui);
+                ready(ui);
+                ui.horizontal_wrapped(|ui| {
+                    receive(ui);
+                    send(ui);
+                });
+            }
             ui.separator();
-            metric(
-                ui,
-                MetricIcon::Link,
-                "Home Assistant",
-                tr(
-                    cs,
-                    if s.traffic.connected {
-                        ("Connected", "Připojeno")
-                    } else {
-                        ("No recent contact", "Bez aktuálního spojení")
-                    },
-                ),
-                if s.traffic.connected { GOOD } else { DIM },
-            );
-            metric(
-                ui,
-                MetricIcon::Encoder,
-                tr(cs, ("Accepting jobs", "Příjem úloh")),
-                tr(
-                    cs,
-                    if s.ready {
-                        ("Ready", "Připraven")
-                    } else {
-                        ("Not ready", "Nepřipraven")
-                    },
-                ),
-                if s.ready { GOOD } else { DIM },
-            );
-            metric(
-                ui,
-                MetricIcon::Video,
-                tr(cs, ("Encoding jobs", "Aktivní převody")),
-                &s.traffic.jobs.to_string(),
-                ACC,
-            );
-            metric(
-                ui,
-                MetricIcon::Receive,
-                tr(cs, ("From Home Assistant", "Příjem z Home Assistantu")),
-                &rate(s.traffic.rx, cs),
-                GOOD,
-            );
-            metric(
-                ui,
-                MetricIcon::Send,
-                tr(cs, ("To Home Assistant", "Odesílání do Home Assistantu")),
-                &rate(s.traffic.tx, cs),
-                ACC,
-            );
-            ui.add_space(4.);
-            ui.horizontal(|ui| {
-                ui.label(tr(
-                    cs,
-                    (
-                        "Maximum simultaneous videos on this PC",
-                        "Maximum současných videí na tomto PC",
-                    ),
+            ui.horizontal_wrapped(|ui| {
+                metric_icon(ui, MetricIcon::Video, ACC);
+                ui.label(format!(
+                    "{}  {}  /",
+                    tr(cs, ("Active videos / limit", "Aktivní videa / limit")),
+                    s.traffic.jobs
                 ));
                 let mut count = self.cfg.max_jobs;
                 if ui
@@ -524,9 +548,7 @@ impl Desktop {
                 );
             }
         });
-        card(ui, |ui| {
-            video_activity(ui, cs, s.traffic.activity.as_ref(), &self.worker.tx)
-        });
+        card(ui, |ui| video_activity(ui, cs, &s.traffic, &self.worker.tx));
         if ui
             .link(tr(
                 cs,
@@ -539,6 +561,8 @@ impl Desktop {
         {
             self.page = Page::Settings;
             self.section = Section::Hardware;
+            self.expanded[design::Group::Discovery as usize] = true;
+            self.search.clear();
         }
     }
     fn pairing(&mut self, ui: &mut Ui, ctx: &egui::Context, s: &Status) {
@@ -656,7 +680,7 @@ impl Desktop {
                     )
                 });
             egui::ComboBox::from_id_salt("network")
-                .width(300.)
+                .width(ui.available_width().min(300.))
                 .selected_text(title)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(
@@ -1032,13 +1056,14 @@ fn rate(bytes: u64, cs: bool) -> String {
     }
 }
 fn heading(ui: &mut Ui, title: &str, desc: &str) {
-    ui.label(RichText::new(title).size(28.).strong());
+    ui.label(RichText::new(title).size(22.).strong());
     ui.colored_label(DIM, desc);
     ui.add_space(9.);
 }
 fn card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
-        .fill(PANEL)
+        .fill(BG)
+        .corner_radius(16)
         .stroke(egui::Stroke::new(1_f32, EDGE))
         .inner_margin(17)
         .show(ui, |ui| {
@@ -1091,10 +1116,38 @@ fn original_path(ui: &mut Ui, cs: bool, path: &crate::telemetry::OriginalPath) {
     );
 }
 
+fn full(s: &Status, max: usize) -> bool {
+    !s.ready
+        && !s.waiting
+        && !s.missing_encoder
+        && s.error.is_none()
+        && s.admission
+            .is_some_and(|(local, remote, count)| !local && !remote && count >= max)
+}
+fn delayed(traffic: &Sample) -> bool {
+    traffic.jobs > 0
+        && (traffic.activity_stale
+            || traffic
+                .activity
+                .as_ref()
+                .is_none_or(|a| a.videos.is_empty()))
+}
+fn ago(age: u64, cs: bool) -> String {
+    let value = if age < 60 {
+        format!("{age} s")
+    } else {
+        format!("{} min", age / 60)
+    };
+    if cs {
+        format!("před {value}")
+    } else {
+        format!("{value} ago")
+    }
+}
 fn video_activity(
     ui: &mut Ui,
     cs: bool,
-    activity: Option<&Activity>,
+    traffic: &Sample,
     commands: &std::sync::mpsc::Sender<Command>,
 ) {
     ui.label(
@@ -1102,7 +1155,34 @@ fn video_activity(
             .strong()
             .size(19.),
     );
-    let Some(a) = activity else {
+    let stale = traffic.activity_stale;
+    if let Some(age) = traffic.activity_age_secs {
+        let label = if stale {
+            ("Last recorded progress", "Poslední známý průběh")
+        } else {
+            ("Updated", "Aktualizováno")
+        };
+        ui.colored_label(
+            if stale { design::WARN } else { DIM },
+            format!("{} {}", tr(cs, label), ago(age, cs)),
+        );
+    }
+    if delayed(traffic) {
+        ui.colored_label(
+            design::WARN,
+            tr(
+                cs,
+                (
+                    "Encoding continues. Waiting for fresh progress from Home Assistant.",
+                    "Kódování pokračuje. Čekám na aktuální průběh z Home Assistantu.",
+                ),
+            ),
+        );
+    }
+    let Some(a) = traffic.activity.as_ref() else {
+        if traffic.jobs > 0 {
+            return;
+        }
         ui.colored_label(
             DIM,
             tr(
@@ -1115,7 +1195,7 @@ fn video_activity(
         );
         return;
     };
-    if a.videos.is_empty() {
+    if a.videos.is_empty() && traffic.jobs == 0 {
         ui.colored_label(
             DIM,
             tr(
@@ -1130,7 +1210,7 @@ fn video_activity(
     for video in &a.videos {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(&video.name).strong());
-            if a.skip_protocol == 1 && video.can_skip {
+            if !stale && a.skip_protocol == 1 && video.can_skip {
                 let label = if video.skipping {
                     tr(cs, ("Skipping…", "Přeskakuji…"))
                 } else {
@@ -1149,7 +1229,7 @@ fn video_activity(
             let ratio = (video.position / total).clamp(0., 1.);
             ui.add(
                 egui::ProgressBar::new(ratio as f32)
-                    .fill(GOOD)
+                    .fill(if stale { DIM } else { ACC })
                     .text(format!(
                         "{:.0} %   ·   {} / {}",
                         (ratio * 100.).floor(),
@@ -1163,6 +1243,9 @@ fn video_activity(
                 video_time(video.position),
                 tr(cs, ("Duration unknown", "Délka neznámá"))
             ));
+        }
+        if stale {
+            continue;
         }
         let passed = video.elapsed.map_or_else(|| "—".into(), video_time);
         let left = video
@@ -1319,7 +1402,8 @@ fn action(ui: &mut Ui, label: &str) -> bool {
     ui.add(
         egui::Button::new(RichText::new(label).color(BG).strong())
             .fill(ACC)
-            .corner_radius(15),
+            .corner_radius(18)
+            .min_size(egui::vec2(0., 36.)),
     )
     .clicked()
 }
@@ -1356,74 +1440,43 @@ impl eframe::App for Desktop {
         }
         let cs = self.cs();
         let s = self.worker.state.lock().unwrap().clone();
-        egui::TopBottomPanel::top("mast")
-            .frame(
-                egui::Frame::new()
-                    .fill(C::from_rgb(22, 26, 34))
-                    .inner_margin(egui::Margin::symmetric(24, 12)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(33., 36.), egui::Sense::hover());
-                    for (n, col) in [C::from_rgb(100, 116, 174), C::from_rgb(137, 156, 231), ACC]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        let x = r.left() + n as f32 * 2.;
-                        let y = r.top() + 23. - n as f32 * 8.;
-                        ui.painter().add(egui::Shape::convex_polygon(
-                            vec![
-                                egui::pos2(x, y),
-                                egui::pos2(x + 23., y - 8.),
-                                egui::pos2(x + 23., y - 2.),
-                                egui::pos2(x, y + 6.),
-                            ],
-                            col,
-                            egui::Stroke::NONE,
-                        ));
-                    }
-                    ui.label(RichText::new("Immich Expander").size(23.).strong());
-                });
-                if !self.first {
-                    ui.horizontal_wrapped(|ui| {
-                        for (page, label) in [
-                            (Page::Encoder, ("Encoder", "Kodér")),
-                            (Page::Pairing, ("Pairing", "Párování")),
-                            (Page::Network, ("Network", "Síť")),
-                            (Page::Settings, ("Settings", "Nastavení")),
-                            (Page::Setup, ("Setup guide", "Průvodce")),
-                        ] {
-                            let active = self.page == page;
-                            let text = RichText::new(tr(cs, label))
-                                .size(if active { 16. } else { 15. })
-                                .color(if active { ACC } else { DIM });
-                            let r = ui.add(
-                                egui::Button::new(if active { text.strong() } else { text })
-                                    .frame(false),
-                            );
-                            if active {
-                                ui.painter().line_segment(
-                                    [r.rect.left_bottom(), r.rect.right_bottom()],
-                                    egui::Stroke::new(2_f32, ACC),
-                                );
-                            }
-                            if r.clicked() {
-                                self.page = page;
-                                self.feedback.clear();
-                            }
-                        }
-                    });
-                }
-            });
+        let old_page = self.page;
+        if design::chrome(
+            ctx,
+            &mut self.page,
+            &mut self.search,
+            cs,
+            self.first,
+            &s,
+            self.cfg.max_jobs,
+        ) {
+            self.section = Section::All;
+        }
+        if old_page != self.page {
+            self.feedback.clear();
+            if self.page != Page::Settings {
+                self.search.clear();
+            }
+        }
+        let inset = if ctx.screen_rect().width() < 760. {
+            12
+        } else {
+            22
+        };
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(BG)
-                    .inner_margin(egui::Margin::symmetric(24, 19)),
+                    .inner_margin(egui::Margin::symmetric(inset, 18)),
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
-                    .id_salt((self.page as u8, self.section as u8, self.setup.step as u8))
+                    .id_salt((
+                        self.page as u8,
+                        self.section as u8,
+                        self.setup.step as u8,
+                        self.search.is_empty(),
+                    ))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if self.first {

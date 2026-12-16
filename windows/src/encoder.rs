@@ -203,7 +203,8 @@ impl Endpoint {
 fn serve(client: TcpStream, gate: &Mutex<Gate>, meter: &Meter, key: &str) -> io::Result<()> {
     client.set_nonblocking(false)?;
     client.set_nodelay(true)?;
-    client.set_read_timeout(Some(Duration::from_secs(2)))?;
+    // Keep silent sockets bounded. The listener also caps the number of handshakes.
+    client.set_read_timeout(Some(Duration::from_secs(3)))?;
     // Both protocols are client-first. Peek preserves every byte of the FFmpeg Hello.
     let mut prefix = [0; 1];
     match client.peek(&mut prefix) {

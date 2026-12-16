@@ -17,6 +17,9 @@ use windows_sys::Win32::Security::Cryptography::{
 pub const MAGIC: &[u8; 4] = b"IXS1";
 const REQUEST: &[u8] = b"expander/monitor/request/v1";
 const RESPONSE: &[u8] = b"expander/monitor/response/v1";
+const FRESH: Duration = Duration::from_secs(18);
+const CONTACT_LIMIT: Duration = Duration::from_secs(10 * 60);
+const SNAPSHOT_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Video {
@@ -81,6 +84,9 @@ pub struct Activity {
 #[derive(Debug, Default, Clone)]
 pub struct Sample {
     pub connected: bool,
+    pub contact_age_secs: Option<u64>,
+    pub activity_age_secs: Option<u64>,
+    pub activity_stale: bool,
     pub jobs: usize,
     pub activity: Option<Activity>,
     pub rx: u64,
@@ -89,11 +95,58 @@ pub struct Sample {
 struct State {
     skip: Option<String>,
     sessions: HashMap<u16, bool>,
+    generation: u64,
+    last_poll: Option<Instant>,
     last_contact: Option<Instant>,
     activity: Option<(Instant, Activity)>,
     at: Instant,
     previous: [u64; 2],
     rates: [u64; 2],
+}
+impl State {
+    // The wire format identifies jobs, but does not map them to our socket ports.
+    // Invalidate the whole set even if a replacement keeps the job count unchanged.
+    fn changed(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.skip = None;
+        if let Some((_, activity)) = &mut self.activity {
+            activity.videos.clear();
+        }
+    }
+
+    fn accept(
+        &mut self,
+        started: Instant,
+        generation: u64,
+        now: Instant,
+        mut data: Activity,
+    ) -> bool {
+        if generation != self.generation || self.last_poll.is_some_and(|last| started <= last) {
+            return false;
+        }
+        self.last_poll = Some(started);
+        let previous = self
+            .activity
+            .as_ref()
+            .filter(|(at, _)| now.duration_since(*at) < FRESH);
+        if previous.is_none() {
+            self.skip = None;
+        }
+        for video in &mut data.videos {
+            // Avoid extrapolating from startup latency or a single burst of frames.
+            let advanced = previous.is_some_and(|(_, prev)| {
+                prev.videos.iter().any(|old| {
+                    !video.id.is_empty() && old.id == video.id && video.position > old.position
+                })
+            });
+            if !advanced || video.elapsed.unwrap_or_default() < 8.0 || video.position < 1.0 {
+                video.eta = None;
+            }
+        }
+        self.last_contact = Some(now);
+        self.activity = Some((now, data));
+        true
+    }
 }
 pub struct Meter {
     state: Mutex<State>,
@@ -106,6 +159,8 @@ impl Default for Meter {
             state: Mutex::new(State {
                 skip: None,
                 sessions: HashMap::new(),
+                generation: 0,
+                last_poll: None,
                 last_contact: None,
                 activity: None,
                 at: Instant::now(),
@@ -121,18 +176,26 @@ impl Meter {
     pub fn request_skip(&self, id: String) {
         let mut state = self.state.lock().unwrap();
         if state.activity.as_ref().is_some_and(|(at, a)| {
-            at.elapsed() < Duration::from_secs(18)
+            at.elapsed() < FRESH
                 && a.skip_protocol == 1
-                && a.videos.iter().any(|v| v.can_skip && v.id == id)
+                && a.videos
+                    .iter()
+                    .any(|v| v.can_skip && !v.skipping && v.id == id)
         }) {
             state.skip = Some(id);
         }
     }
     pub fn register(&self, port: u16) {
-        self.state.lock().unwrap().sessions.insert(port, false);
+        let mut state = self.state.lock().unwrap();
+        if state.sessions.insert(port, false) == Some(true) {
+            state.changed();
+        }
     }
     pub fn finish(&self, port: u16) {
-        self.state.lock().unwrap().sessions.remove(&port);
+        let mut state = self.state.lock().unwrap();
+        if state.sessions.remove(&port) == Some(true) {
+            state.changed();
+        }
     }
     pub fn server_log(&self, line: &str) {
         // Pinned ffmpeg-over-ip 7 logs the assigned local socket on both lifecycle events.
@@ -156,13 +219,19 @@ impl Meter {
         } else {
             return;
         };
-        if let Some(job) = self.state.lock().unwrap().sessions.get_mut(&port) {
-            *job = running;
+        let mut state = self.state.lock().unwrap();
+        if let Some(job) = state.sessions.get_mut(&port) {
+            if *job != running {
+                *job = running;
+                state.changed();
+            }
         }
     }
     pub fn sample(&self) -> Sample {
+        self.sample_at(Instant::now())
+    }
+    fn sample_at(&self, now: Instant) -> Sample {
         let mut s = self.state.lock().unwrap();
-        let now = Instant::now();
         let elapsed = now.duration_since(s.at);
         if elapsed >= Duration::from_secs(1) {
             let totals = [
@@ -176,16 +245,40 @@ impl Meter {
             s.previous = totals;
             s.at = now;
         }
+        let jobs = s.sessions.values().filter(|v| **v).count();
+        let contact = s.last_contact.map(|t| now.duration_since(t));
+        let age = s.activity.as_ref().map(|(at, _)| now.duration_since(*at));
+        let stale = age.is_some_and(|d| d >= FRESH);
+        if stale {
+            s.skip = None;
+            if jobs == 0
+                || !contact.is_some_and(|d| d < CONTACT_LIMIT)
+                || age.is_some_and(|d| d >= SNAPSHOT_LIMIT)
+                || s.activity
+                    .as_ref()
+                    .is_some_and(|(_, a)| a.videos.is_empty())
+            {
+                s.activity = None;
+            }
+        }
+        let mut activity = s.activity.as_ref().map(|(_, data)| data.clone());
+        if let Some(data) = &mut activity {
+            for video in &mut data.videos {
+                if stale {
+                    video.can_skip = false;
+                }
+                if age.is_some_and(|d| d >= Duration::from_secs(10)) {
+                    video.eta = None;
+                }
+            }
+        }
         Sample {
-            connected: s
-                .last_contact
-                .is_some_and(|t| now.duration_since(t) < Duration::from_secs(18)),
-            activity: s
-                .activity
-                .as_ref()
-                .filter(|(at, _)| now.duration_since(*at) < Duration::from_secs(18))
-                .map(|(_, data)| data.clone()),
-            jobs: s.sessions.values().filter(|v| **v).count(),
+            connected: contact.is_some_and(|d| d < FRESH),
+            contact_age_secs: contact.map(|d| d.as_secs()),
+            activity_age_secs: age.filter(|_| activity.is_some()).map(|d| d.as_secs()),
+            activity_stale: stale && activity.is_some(),
+            activity,
+            jobs,
             rx: s.rates[0],
             tx: s.rates[1],
         }
@@ -197,10 +290,13 @@ impl Meter {
         ready: bool,
         admission: impl FnOnce(bool) -> [u8; 2],
     ) -> io::Result<()> {
-        socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let started = Instant::now();
+        let generation = self.state.lock().unwrap().generation;
+        // One deadline for the entire challenge, even for a client sending one byte at a time.
+        let deadline = started + Duration::from_secs(6);
         socket.set_write_timeout(Some(Duration::from_secs(2)))?;
         let mut magic = [0; 4];
-        socket.read_exact(&mut magic)?;
+        read_by(socket, &mut magic, deadline)?;
         if &magic != MAGIC {
             return Err(io::Error::other("Unknown status request"));
         }
@@ -221,7 +317,7 @@ impl Meter {
         hello[4..].copy_from_slice(&nonce);
         socket.write_all(&hello)?;
         let mut proof = [0; 32];
-        socket.read_exact(&mut proof)?;
+        read_by(socket, &mut proof, deadline)?;
         let mut auth = Hmac::<Sha256>::new_from_slice(key).expect("HMAC key");
         auth.update(REQUEST);
         auth.update(&nonce);
@@ -241,8 +337,10 @@ impl Meter {
         payload.extend(auth.finalize().into_bytes());
         socket.write_all(&payload)?;
         // Older add-ons close the socket immediately after the authenticated reading.
+        let deadline = Instant::now() + Duration::from_secs(8);
+        socket.set_write_timeout(Some(Duration::from_secs(6)))?;
         let mut verifier = [0; 32];
-        if socket.read_exact(&mut verifier).is_err() {
+        if read_by(socket, &mut verifier, deadline).is_err() {
             return Ok(());
         }
         let mut confirmation = Hmac::<Sha256>::new_from_slice(key).expect("HMAC key");
@@ -251,15 +349,15 @@ impl Meter {
         confirmation.update(&verifier);
         socket.write_all(&confirmation.finalize().into_bytes())?;
         let mut length = [0; 4];
-        socket.read_exact(&mut length)?;
+        read_by(socket, &mut length, deadline)?;
         let count = u32::from_be_bytes(length) as usize;
         if count > 32768 {
             return Err(io::Error::other("Activity update too large"));
         }
         let mut body = vec![0; count];
-        socket.read_exact(&mut body)?;
+        read_by(socket, &mut body, deadline)?;
         let mut signature = [0; 32];
-        socket.read_exact(&mut signature)?;
+        read_by(socket, &mut signature, deadline)?;
         let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC key");
         mac.update(b"expander/activity/v1");
         mac.update(&nonce);
@@ -268,9 +366,14 @@ impl Meter {
         mac.verify_slice(&signature)
             .map_err(|_| io::Error::other("Invalid activity signature"))?;
         let activity: Activity = serde_json::from_slice(&body)?;
-        if activity.protocol == 2 {
-            let mut state = admission(activity.drain);
+        let (protocol, drain) = (activity.protocol, activity.drain);
+        // A verified update is authoritative even if the return leg drops before the ACK.
+        let skip = {
             let mut reading = self.state.lock().unwrap();
+            if !reading.accept(started, generation, Instant::now(), activity) {
+                return Ok(());
+            }
+            let activity = &reading.activity.as_ref().unwrap().1;
             let skip = reading
                 .skip
                 .as_ref()
@@ -282,12 +385,16 @@ impl Meter {
                             .any(|v| v.can_skip && !v.skipping && &v.id == *id)
                 })
                 .and_then(|id| decode_job(id));
-            if skip.is_some() {
-                state[0] |= 4;
-            } else {
+            if skip.is_none() {
                 reading.skip = None;
             }
-            drop(reading);
+            skip
+        };
+        if protocol == 2 {
+            let mut state = admission(drain);
+            if skip.is_some() {
+                state[0] |= 4;
+            }
             let mut auth = Hmac::<Sha256>::new_from_slice(key).expect("HMAC key");
             auth.update(b"expander/admission/v1");
             auth.update(&nonce);
@@ -305,9 +412,23 @@ impl Meter {
                 socket.write_all(&auth.finalize().into_bytes())?;
             }
         }
-        self.state.lock().unwrap().activity = Some((Instant::now(), activity));
         Ok(())
     }
+}
+fn read_by(mut socket: &TcpStream, mut buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+    while !buf.is_empty() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        socket.set_read_timeout(Some(remaining))?;
+        let n = socket.read(buf)?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        buf = &mut buf[n..];
+    }
+    Ok(())
 }
 fn decode_job(id: &str) -> Option<[u8; 16]> {
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -337,6 +458,91 @@ impl Write for Counted<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn snapshot(position: f64) -> Activity {
+        serde_json::from_value(serde_json::json!({
+            "protocol":2,"skipProtocol":1,"averages":[],"coverage":22,
+            "videos":[{"id":"1234567890abcdef1234567890abcdef","canSkip":true,
+                "name":"one.mp4","position":position,"duration":600,"elapsed":20,"eta":80}]
+        }))
+        .unwrap()
+    }
+
+    fn running() -> (Meter, Instant) {
+        let m = Meter::default();
+        m.register(83);
+        m.server_log("running ffmpeg.exe [-c:v h264_nvenc out.mp4] (from 127.0.0.1:83)");
+        let t = Instant::now();
+        assert!(m.state.lock().unwrap().accept(t, 1, t, snapshot(10.)));
+        assert_eq!(m.sample_at(t).activity.unwrap().videos[0].eta, None);
+        let now = t + Duration::from_secs(3);
+        assert!(m.state.lock().unwrap().accept(now, 1, now, snapshot(30.)));
+        assert_eq!(m.sample_at(now).activity.unwrap().videos[0].eta, Some(80.));
+        (m, now)
+    }
+
+    #[test]
+    fn frozen_while_active_then_expires_even_if_only_status_is_signed() {
+        let (m, now) = running();
+        let s = m.sample_at(now + FRESH);
+        assert!(!s.connected && s.activity_stale);
+        assert_eq!(s.activity_age_secs, Some(18));
+        assert_eq!(s.contact_age_secs, Some(18));
+        let a = s.activity.unwrap();
+        assert_eq!(a.videos[0].position, 30.);
+        assert_eq!(a.videos[0].eta, None);
+        assert!(!a.videos[0].can_skip);
+        let later = now + Duration::from_secs(120);
+        m.state.lock().unwrap().last_contact = Some(later);
+        let s = m.sample_at(later);
+        assert!(s.connected && s.activity_stale);
+        assert_eq!(s.activity_age_secs, Some(120));
+        assert_eq!(s.activity.unwrap().videos[0].position, 30.);
+        m.state.lock().unwrap().last_contact = Some(now + SNAPSHOT_LIMIT);
+        assert!(m.sample_at(now + SNAPSHOT_LIMIT).activity.is_none());
+    }
+
+    #[test]
+    fn snapshot_does_not_resurrect_after_disconnect_or_session_replacement() {
+        let (m, now) = running();
+        assert!(m.sample_at(now + CONTACT_LIMIT).activity.is_none());
+        m.state.lock().unwrap().last_contact = Some(now + CONTACT_LIMIT);
+        assert!(m.sample_at(now + CONTACT_LIMIT).activity.is_none());
+        let (m, now) = running();
+        let poll = now + Duration::from_secs(1);
+        m.finish(83);
+        assert!(m.sample_at(poll).activity.unwrap().videos.is_empty());
+        m.register(83);
+        m.server_log("running ffmpeg.exe [-c:v h264_nvenc next.mp4] (from 127.0.0.1:83)");
+        assert!(!m.state.lock().unwrap().accept(poll, 1, poll, snapshot(31.)));
+        assert!(m.sample_at(poll).activity.unwrap().videos.is_empty());
+        assert!(m.sample_at(now + FRESH).activity.is_none());
+    }
+
+    #[test]
+    fn signed_completion_wins_over_delayed_poll_and_clears_skip() {
+        let (m, now) = running();
+        let later = now + Duration::from_secs(5);
+        let mut done = snapshot(60.);
+        done.videos.clear();
+        assert!(m.state.lock().unwrap().accept(later, 1, later, done));
+        assert!(!m.state.lock().unwrap().accept(now, 1, later, snapshot(39.)));
+        assert!(m.sample_at(later).activity.unwrap().videos.is_empty());
+        assert!(m.sample_at(later + FRESH).activity.is_none());
+    }
+
+    #[test]
+    fn delayed_log_exit_clears_frozen_activity_and_pending_action() {
+        let (m, now) = running();
+        m.request_skip("1234567890abcdef1234567890abcdef".to_owned());
+        assert!(m.state.lock().unwrap().skip.is_some());
+        let paused = now + Duration::from_secs(40);
+        assert!(m.sample_at(paused).activity_stale);
+        assert!(m.state.lock().unwrap().skip.is_none());
+        m.server_log("process exited with code 0 (from 127.0.0.1:83)");
+        assert!(m.sample_at(paused).activity.is_none());
+        assert_eq!(m.sample_at(paused).jobs, 0);
+    }
+
     #[test]
     #[ignore = "requires Python and the companion add-on sources"]
     fn receive_activity_from_paired_addon() {
