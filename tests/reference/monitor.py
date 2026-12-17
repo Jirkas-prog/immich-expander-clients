@@ -1,4 +1,4 @@
-# Test-only polling reference from Immich Expander 0.14.2.
+# Test-only polling reference from Immich Expander 0.14.2, verified against 0.20.3.
 # https://github.com/Jirkas-prog/home-assistant-addons/blob/main/video_tunnel/monitor.py
 """Authenticated live readings from paired desktop encoders, held only in memory."""
 import hmac

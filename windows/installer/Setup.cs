@@ -114,7 +114,13 @@ internal sealed class Setup : Form
                 using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
                     key.SetValue(Product, "\"" + Client + "\" --tray");
             }
-            catch { File.Delete(Shortcut); throw; }
+            catch (Exception error)
+            {
+                File.Delete(Shortcut);
+                throw new IOException(T(
+                    "Windows could not enable startup at sign-in. Check your account permissions and try again.",
+                    "Windows nemohl povolit automatické spouštění po přihlášení. Zkontrolujte oprávnění svého účtu a zkuste to znovu."), error);
+            }
         }
         catch
         {
@@ -140,7 +146,9 @@ internal sealed class Setup : Form
             if (error.Contains("An encoder connection is active"))
                 throw new IOException(T("Finish active videos and quit the encoder from the tray, then retry.",
                     "Dokončete převody a ukončete kodér v oznamovací oblasti. Poté aktualizaci zopakujte."));
-            throw new IOException(error.Length > 800 ? error.Substring(0, 800) : error);
+            throw new IOException(T(
+                "Update failed. Check that the encoder has stopped and your account can run the installer. Exit code ",
+                "Aktualizace se nezdařila. Ověřte, že je kodér vypnutý a váš účet může spustit instalátor. Kód chyby ") + process.ExitCode);
         }
     }
 

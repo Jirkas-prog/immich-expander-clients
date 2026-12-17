@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import base64
+import errno
 import hmac
 import ipaddress
 import json
@@ -16,21 +17,163 @@ import sys
 import tempfile
 import time
 
+VERSION = "0.10.1"
 CONFIG = Path("/etc/immich-expander.json")
 STATE = Path("/var/lib/immich-expander")
 RUN = Path("/run/immich-expander")
 BIN = Path("/opt/immich-expander-linux/encoder")
 LAN = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 CODECS = {"vaapi": "h264_vaapi", "nvenc": "h264_nvenc", "x264": "libx264"}
+_language = "en"
+_explicit_language = False
+
+
+def language():
+    return _language
+
+
+def tr(en, cs):
+    return cs if language() == "cs" else en
+
+
+class Parser(argparse.ArgumentParser):
+    """Keep option names stable, including on hosts without Czech locale files."""
+    def __init__(self, **kwargs):
+        super().__init__(allow_abbrev=False, add_help=False, **kwargs)
+        self._positionals.title = tr("commands", "příkazy")
+        self._optionals.title = tr("options", "volby")
+        self.add_argument("-h", "--help", action="help", help=tr("Show this help and exit", "Zobrazit nápovědu a skončit"))
+
+    def format_help(self):
+        return super().format_help().replace("usage: ", tr("usage: ", "použití: "), 1)
+
+    def error(self, message):
+        if message.startswith("argument "):
+            option = message.split(":", 1)[0].split(" ", 1)[1]
+            message = tr("Missing or invalid value for", "Chybí nebo je neplatná hodnota pro") + " " + option
+        elif message.startswith("unrecognized arguments:"):
+            message = tr("Unknown argument. Check --help.", "Neznámý argument. Použij --help.")
+        self.exit(2, f"{self.prog}: {tr('error', 'chyba')}: {message}\n")
+
+
+def add_language(parser):
+    parser.add_argument("--lang", choices=("cs", "en"),
+                        help=tr("Choose and save the interface language", "Vybrat a uložit jazyk rozhraní"))
+
+
+def set_language(argv, config=None):
+    """Choose a language before parsing help and command errors. Never open the pairing key."""
+    global _language, _explicit_language
+    locale = next((os.environ[k] for k in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(k)), "en")
+    _language = "cs" if locale.lower().replace("-", "_").split("_")[0].split(".")[0] == "cs" else "en"
+    path = CONFIG if config is None else config
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        if isinstance(saved, dict) and saved.get("language") in ("cs", "en"):
+            _language = saved["language"]
+    except (OSError, ValueError):
+        # Offline help should remain available even if a profile needs repair.
+        pass
+    _explicit_language = False
+    rest = []
+    args = iter(argv)
+    for arg in args:
+        if arg == "--":
+            rest.extend([arg, *args])
+            break
+        if arg == "--lang" or arg.startswith("--lang="):
+            value = next(args, None) if arg == "--lang" else arg.partition("=")[2]
+            if value not in ("cs", "en"):
+                Parser().error(tr("Use --lang cs or --lang en.", "Použij --lang cs nebo --lang en."))
+            _language = value
+            _explicit_language = True
+        else:
+            rest.append(arg)
+    return rest
+
+
+def save_language(config=None):
+    """Change one preference on an installed profile without touching the runtime or its credentials."""
+    path = CONFIG if config is None else config
+    if not _explicit_language or not path.is_file():
+        return
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict) or cfg.get("language") == language():
+            return
+        cfg["language"] = language()
+        replace(path, json.dumps(cfg).encode(), mode=stat.S_IMODE(path.stat().st_mode) & 0o777)
+    except (OSError, ValueError):
+        print(tr("Language changed for this session only. Check settings and write permissions.",
+                 "Jazyk se změnil jen pro toto spuštění. Zkontroluj nastavení a právo zápisu."), file=sys.stderr)
+
+
+def friendly_error(error):
+    """Do not echo private paths, URLs or subprocess commands on failure."""
+    if isinstance(error, (json.JSONDecodeError, UnicodeError)):
+        return tr("Cannot read settings or status. Check the JSON file.", "Nelze načíst nastavení nebo stav. Zkontroluj soubor JSON.")
+    if isinstance(error, PermissionError):
+        return tr("Access denied. Check file permissions.", "Přístup byl odepřen. Zkontroluj oprávnění k souborům.")
+    if isinstance(error, FileNotFoundError):
+        return tr("A required file or program is missing. Check the installation.",
+                  "Chybí potřebný soubor nebo program. Zkontroluj instalaci.")
+    if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+        return tr("The operation timed out. Check the connection and the encoder.",
+                  "Časový limit vypršel. Zkontroluj připojení a kodér.")
+    if isinstance(error, subprocess.CalledProcessError):
+        return tr("The command failed with exit code ", "Příkaz skončil s kódem ") + str(error.returncode)
+    if isinstance(error, subprocess.SubprocessError):
+        return tr("The external command failed.", "Spuštění externího příkazu se nezdařilo.")
+    if isinstance(error, OSError):
+        if error.errno == errno.EADDRINUSE:
+            return tr("The port is in use. Choose another port.", "Port je obsazený. Vyber jiný port.")
+        if error.errno == errno.ENOSPC:
+            return tr("The disk is full. Free up space and try again.", "Disk je plný. Uvolni místo a zkus to znovu.")
+        return tr("Cannot access the file or network. Check permissions and connectivity.",
+                  "Nelze přistoupit k souboru nebo síti. Zkontroluj oprávnění a připojení.")
+    return str(error)
 
 
 def guide(mac=False):
     """Offline help must work without privileges, a running worker or a saved key."""
     cli = "python3 expander_macos.py" if mac else "sudo immich-expander"
     setup = cli + " setup" if mac else "sudo python3 install.py"
+    if language() == "cs":
+        start = (f"Spusť {cli} serve. Terminál nech otevřený.\n   Pro další příkazy otevři druhé okno."
+                 if mac else "Služba systemd se spustí automaticky. Stav ověříš příkazem\n   sudo systemctl status immich-expander.")
+        print(f"""Immich Expander {VERSION} | {"macOS" if mac else "Linux"} | Nastavení a nápověda
+
+1. Připoj počítač k důvěryhodné soukromé síti. Ve složce s klientem spusť
+   {setup} --assistant HA_IP
+   Místo HA_IP zadej místní adresu IPv4 Home Assistantu bez http a portu.
+   Volbou --listen PC_IP určíš adresu počítače a --port nastaví TCP port
+   (výchozí 5050). S --max-jobs 1 začneš jedním videem.
+2. {start}
+3. V soukromém okně spusť {cli} pair. Kód lze použít opakovaně.
+   V Immich Expanderu otevři Offloading > Zařízení a párování >
+   Spárovat počítač. Vlož kód a vyber počítač. V části Připojení a párování
+   vyzkoušej převod testovacího videa.
+4. V části Offloading > Pravidla kódování přiřaď počítač a ulož pravidla.
+   Průběh zobrazíš příkazem {cli} status.
+
+Řešení problémů
+  Bez spojení    Zkontroluj adresy a port. Ve firewallu povol jen Home
+                 Assistant. Neotvírej port do internetu. Po změně adresy,
+                 portu nebo kodeku aktualizuj párování.
+  Žádná videa    Ověř obě pozastavení, pořadí, volná místa a frontu
+                 Immichu. Platí nižší z limitů. Kodér musí podporovat H.264.
+  Chyba kodéru   Příkaz {cli} check otestuje pět snímků.
+  Aktualizace    Pozastav příjem a počkej na dokončení všech přenosů i úloh.
+
+Příkazy
+  help | guide | status [--json] | check | pair | pause | resume | skip --id ID
+  Volbou --lang cs nebo --lang en změníš jazyk. Po instalaci se volba uloží.
+  Místní pauzu zrušíš příkazem resume, vzdálenou přímo v doplňku.
+  Příkaz skip přeskočí jeden převod. Nesdílej párovací kód ani soukromé cesty.""")
+        return
     start = (f"Run {cli} serve and keep that Terminal open. Use another Terminal for commands."
              if mac else "The systemd worker starts automatically. Check sudo systemctl status immich-expander.")
-    print(f"""Immich Expander | {"macOS" if mac else "Linux"} setup and help
+    print(f"""Immich Expander {VERSION} | {"macOS" if mac else "Linux"} setup and help
 
 1. Use a trusted private LAN. Find the Home Assistant server's LAN IPv4.
    In the extracted folder run {setup} --assistant HA_IP
@@ -54,6 +197,7 @@ Troubleshooting
   Before updating  Pause new jobs and wait until jobs and transfers are both zero.
 
 Commands: help | guide | status [--json] | check | pair | pause | resume | skip --id ID
+Use --lang cs or --lang en to change language. Installed clients save your choice.
 Use {cli} resume to clear the local pause. Clear a remote pause in the add-on.
 Skip affects one active conversion. Keep pairing codes and private paths out of logs.""")
 
@@ -65,17 +209,23 @@ def first_run(mac=False):
         return None
     try:
         while True:
-            answer = input("\nHome Assistant LAN IPv4 (Enter to cancel): ").strip()
+            answer = input(tr("\nHome Assistant LAN IPv4 (Enter to cancel): ",
+                              "\nMístní adresa IPv4 Home Assistantu (Enter zruší instalaci): ")).strip()
             if not answer:
                 return None
             try:
                 address = lan(answer)
                 break
             except ValueError:
-                print("Type the private IPv4 address only, for example 10.0.0.10.")
-        effect = "save the configuration" if mac else "enable and start the systemd worker"
-        print(f"Allow Home Assistant at {address} on TCP 5050. Limit this computer to one video.")
-        if input(f"Install the verified encoder and {effect}? [y/N] ").strip().lower() in ("y", "yes"):
+                print(tr("Type the private IPv4 address only, for example 10.0.0.10.",
+                         "Zadej jen soukromou adresu IPv4, například 10.0.0.10."))
+        effect = (tr("save the configuration", "uložit nastavení") if mac else
+                  tr("enable and start the systemd worker", "povolit a spustit službu systemd"))
+        print(tr(f"Allow Home Assistant at {address} on TCP 5050. Limit this computer to one video.",
+                 f"Povolit připojení z adresy {address} na port TCP 5050. Nejvýše jedno video současně."))
+        answer = input(tr(f"Install the verified encoder and {effect}? [y/N] ",
+                          f"Nainstalovat ověřený kodér a {effect}? [a/N] ")).strip().lower()
+        if answer in ("y", "yes") or (language() == "cs" and answer in ("a", "ano")):
             return address
     except (EOFError, KeyboardInterrupt):
         print()
@@ -83,19 +233,22 @@ def first_run(mac=False):
 
 
 def lan(value):
-    if not isinstance(value, str):
-        raise ValueError("Choose a private LAN IPv4 address")
-    ip = ipaddress.IPv4Address(value)
-    if not any(ip in net for net in LAN):
-        raise ValueError("Choose a private LAN IPv4 address")
+    try:
+        ip = ipaddress.IPv4Address(value) if isinstance(value, str) else None
+    except ipaddress.AddressValueError:
+        ip = None
+    if ip is None or not any(ip in net for net in LAN):
+        raise ValueError(tr("Choose a private LAN IPv4 address", "Zadej soukromou adresu IPv4 v místní síti."))
     return str(ip)
 
 
-def replace(path, data):
+def replace(path, data, *, mode=None):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
         try:
             out.write(data)
             out.flush()
+            if mode is not None:
+                os.chmod(out.name, mode)
             os.fsync(out.fileno())
         except BaseException:
             os.unlink(out.name)
@@ -108,17 +261,20 @@ def replace(path, data):
 
 def settings():
     try:
-        cfg = json.loads(CONFIG.read_text())
+        cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise RuntimeError("Client not configured. Run the help command for setup steps.") from None
+        raise RuntimeError(tr("Client not configured. Run the help command for setup steps.",
+                              "Klient není nastavený. Příkaz help zobrazí postup nastavení.")) from None
     if not isinstance(cfg, dict) or not isinstance(cfg.get("codec"), str) or cfg["codec"] not in CODECS:
-        raise ValueError("Invalid codec in the saved settings. Run help for setup steps.")
+        raise ValueError(tr("Invalid codec in the saved settings. Run help for setup steps.",
+                            "V nastavení je neplatný kodek. Zobraz postup příkazem help."))
     if lan(cfg.get("listen")) == lan(cfg.get("assistant")):
-        raise ValueError("The encoder and Home Assistant must have different LAN addresses.")
+        raise ValueError(tr("The encoder and Home Assistant must have different LAN addresses.",
+                            "Kodér a Home Assistant musí mít různé adresy v místní síti."))
     if type(cfg.get("port")) is not int or not 1024 <= cfg["port"] <= 65535:
-        raise ValueError("Choose a TCP port from 1024 to 65535.")
+        raise ValueError(tr("Choose a TCP port from 1024 to 65535.", "Vyber port TCP od 1024 do 65535."))
     if type(cfg.get("max_jobs",8)) is not int or not 1 <= cfg.get("max_jobs",8) <= 8:
-        raise ValueError("max_jobs must be an integer from 1 to 8")
+        raise ValueError(tr("max_jobs must be an integer from 1 to 8", "max_jobs musí být celé číslo od 1 do 8."))
     return cfg
 
 
@@ -135,14 +291,20 @@ def key(*, create=True):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        raise RuntimeError("Pairing key missing. Check setup and start the encoder before pairing.") from None
+        raise RuntimeError(tr("Pairing key missing. Check setup and start the encoder before pairing.",
+                              "Chybí párovací klíč. Zkontroluj nastavení a před párováním spusť kodér.")) from None
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
-            raise RuntimeError("Expected a private pairing.key file (mode 600). Check the file permissions.")
+            raise RuntimeError(tr("Expected a private pairing.key file (mode 600). Check the file permissions.",
+                                  "Zkontroluj oprávnění souboru pairing.key. Přístup má mít jen vlastník (režim 600)."))
         secret = stream.read(45)
-    if len(secret) != 44 or len(base64.b64decode(secret, validate=True)) != 32:
-        raise ValueError("Invalid pairing key")
+    try:
+        valid = len(secret) == 44 and len(base64.b64decode(secret, validate=True)) == 32
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError(tr("Invalid pairing key", "Neplatný párovací klíč."))
     return secret
 
 
@@ -156,7 +318,7 @@ def probe(codec, *, directory=None, prefix=()):
     if codec == "vaapi":
         args += ["-vf", "format=nv12,hwupload"]
     subprocess.run([*prefix, directory / "ffmpeg", *args, "-threads", "1", "-c:v", CODECS[codec],
-                    "-f", "null", "-"], stdin=subprocess.DEVNULL, check=True, timeout=20)
+                    "-f", "null", "-"], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True, timeout=20)
 
 
 class Worker:
@@ -316,10 +478,10 @@ class Worker:
                 if self.backend.is_socket():
                     break
                 if process.returncode is not None:
-                    raise RuntimeError("Encoder exited at startup")
+                    raise RuntimeError(tr("Encoder exited at startup", "Kodér se ukončil při spuštění."))
                 await asyncio.sleep(0.05)
             else:
-                raise TimeoutError("Encoder did not start")
+                raise TimeoutError(tr("Encoder did not start", "Kodér se včas nespustil."))
             server = await asyncio.start_server(self.connection, self.cfg["listen"], self.cfg["port"])
             async with server:
                 self.up = True
@@ -328,7 +490,7 @@ class Worker:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
                     task.result()
-                raise RuntimeError("Encoder stopped")
+                raise RuntimeError(tr("Encoder stopped", "Kodér se zastavil."))
         finally:
             self.up = False
             for task in tasks:
@@ -343,86 +505,129 @@ def clock(value):
     return "—" if value is None else "%d:%02d" % divmod(max(0, round(value)), 60)
 
 
+def print_status(value):
+    def number(n, places):
+        formatted = f"{n:.{places}f}"
+        return formatted.replace(".", ",") if language() == "cs" else formatted
+
+    def yes(flag):
+        return tr("yes", "ano") if flag else tr("no", "ne")
+
+    connection = tr("connected", "připojen") if value["connected"] else tr("offline", "odpojen")
+    print(f"{tr('Encoder', 'Kodér')} {value['codec']} | Home Assistant {connection}")
+    print(f"{tr('Ready', 'Připraven')} {yes(value['ready'])} | "
+          f"{tr('jobs', 'úlohy')} {value['jobs']} / {value.get('max_jobs', 1)} | "
+          f"{tr('transfers', 'přenosy')} {value['streams']}")
+    print(f"{tr('Local pause', 'Místní pauza')} {yes(value['paused'])} | "
+          f"{tr('remote pause', 'vzdálená pauza')} {yes(value['remote_paused'])}")
+    print(f"{tr('Receive', 'Příjem')} {number(value['rx']/1024, 1)} KiB/s | "
+          f"{tr('send', 'odesílání')} {number(value['tx']/1024, 1)} KiB/s")
+    activity = value["activity"]
+    videos = activity.get("videos", [])
+    if not videos:
+        print(tr("No active videos reported.", "Nejsou hlášeny žádné aktivní převody."))
+    for v in videos:
+        print(f"{v.get('id', '')}  {v['name']!r}")
+        print(f"  {tr('Elapsed', 'Uplynulo')} {clock(v.get('elapsed'))}  "
+              f"{tr('remaining', 'zbývá')} ~{clock(v.get('eta'))}")
+        if v.get("source_path"):
+            print(tr("  Original:", "  Originál:"), repr(v["source_path"]))
+    for a in activity.get("averages", []):
+        print(f"{a['minutes']} min: {number(a['per_min'], 2)} {tr('videos/min', 'videí/min')}, "
+              f"{number(a['realtime'], 2)}× {tr('realtime', 'rychlost přehrávání')}")
+    # Keep wire identifiers in diagnostics and JSON. Only label common results in the terminal.
+    labels = {"Done": tr("Done", "Dokončeno"), "Skipped": tr("Skipped", "Přeskočeno"),
+              "Cancelled": tr("Cancelled", "Zrušeno"), "WaitTimeout": tr("Wait timed out", "Čekání vypršelo"),
+              "Unsupported": tr("Unsupported", "Nepodporováno")}
+    for entry in activity.get("history", [])[:5]:
+        result = labels.get(entry["result"], entry["result"])
+        print(f"{result}  {entry['name']!r}  {clock(entry['elapsed'])}")
+        if entry.get("source_path"):
+            print(tr("  Original:", "  Originál:"), repr(entry["source_path"]))
+
+
 def main(*, mac=False):
-    cli = argparse.ArgumentParser(description=__doc__)
+    argv = set_language(sys.argv[1:])
+    cli = Parser(description=tr(__doc__, "Konzolový klient Immich Expanderu pro Linux a macOS."))
+    add_language(cli)
     cli.add_argument("command", nargs="?", default="help",
                      choices=["help","guide","serve","status","pair","pause","resume","check","skip"],
-                     help="Use help for installation and troubleshooting. Only pair prints the private code.")
-    cli.add_argument("--id", help="Transfer ID shown by status")
-    cli.add_argument("--json", action="store_true", help="Print machine-readable status")
-    args = cli.parse_args()
+                     help=tr("Use help for installation and troubleshooting. Only pair prints the private code.",
+                             "Příkaz help popisuje instalaci a řešení problémů. Jen pair zobrazí soukromý kód."))
+    cli.add_argument("--id", help=tr("Transfer ID shown by status", "ID přenosu z příkazu status"))
+    cli.add_argument("--json", action="store_true", help=tr("Print machine-readable status", "Vypsat stav ve formátu JSON"))
+    args = cli.parse_args(argv)
+    if args.json and args.command != "status" or args.id is not None and args.command != "skip":
+        cli.error(tr("Use --json only with status and --id only with skip.",
+                     "Volbu --json použij jen s příkazem status a --id jen s příkazem skip."))
+    save_language()
     if args.command in ("help", "guide"):
         guide(mac)
         return
-    if args.json and args.command != "status" or args.id is not None and args.command != "skip":
-        cli.error("Use --json only with status and --id only with skip.")
     cfg = settings()
     if args.command == "serve":
         asyncio.run(Worker(cfg, key()).serve())
     elif args.command == "pair":
         secret = key(create=False).decode("ascii")
         if sys.stdout.isatty():
-            print("Private pairing code. Paste only into your trusted Immich Expander add-on.", file=sys.stderr)
+            print(tr("Private pairing code. Paste only into your trusted Immich Expander add-on.",
+                     "Soukromý párovací kód vlož jen do svého doplňku Immich Expander."), file=sys.stderr)
         value = f"{cfg['listen']}:{cfg['port']}|{secret}|{cfg['codec']}"
         print("VT3." + base64.b64encode(value.encode()).decode())
     elif args.command == "check":
         probe(cfg["codec"])
-        print("H.264 encoder OK:", cfg["codec"])
+        print(tr("H.264 encoder OK:", "Kodér H.264 funguje:"), cfg["codec"])
     elif args.command in ("pause", "resume"):
         marker = STATE / "paused"
         if args.command == "pause":
             marker.touch(mode=0o600)
-            print("New jobs paused. Check status for remaining transfers.")
+            print(tr("New jobs paused. Check status for remaining transfers.",
+                     "Příjem úloh je pozastavený. Zbývající přenosy zobrazíš příkazem status."))
         else:
             marker.unlink(missing_ok=True)
-            print("Local pause cleared.")
+            print(tr("Local pause cleared.", "Místní pauza byla zrušena."))
     else:
-        hint = ("Run python3 expander_macos.py serve in another Terminal." if mac else
-                "Check sudo systemctl status immich-expander and sudo journalctl -u immich-expander.")
+        hint = (tr("Run python3 expander_macos.py serve in another Terminal.",
+                   "V dalším okně Terminálu spusť python3 expander_macos.py serve.") if mac else
+                tr("Check sudo systemctl status immich-expander and sudo journalctl -u immich-expander.",
+                   "Zkontroluj sudo systemctl status immich-expander a sudo journalctl -u immich-expander."))
         try:
-            value = json.loads((RUN / "status.json").read_text())
+            value = json.loads((RUN / "status.json").read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
-            raise RuntimeError("No current encoder status. " + hint) from None
+            raise RuntimeError(tr("No current encoder status. ", "Stav kodéru není dostupný. ") + hint) from None
         if (not isinstance(value, dict) or type(value.get("timestamp")) not in (int, float)
                 or not -1 <= time.time() - value["timestamp"] <= 8):
-            raise RuntimeError("Service status is stale. " + hint)
+            raise RuntimeError(tr("Service status is stale. ", "Stav služby je zastaralý. ") + hint)
         if args.command=="skip":
             view=value["activity"]
             jobs=[v for v in view.get("videos", []) if v.get("canSkip") and not v.get("skipping")
                   and (args.id is None or v["id"]==args.id)]
             if not value["connected"] or view.get("skipProtocol")!=1 or len(jobs)!=1:
-                raise RuntimeError("Choose one active transfer from status with --id")
-            token=bytes.fromhex(jobs[0]["id"])
-            if len(token)!=16: raise ValueError("Invalid transfer ID")
+                raise RuntimeError(tr("Choose one active transfer from status with --id",
+                                      "Pomocí --id vyber jeden aktivní přenos z výpisu status."))
+            try:
+                token=bytes.fromhex(jobs[0]["id"])
+            except ValueError:
+                token=b""
+            if len(token)!=16:
+                raise ValueError(tr("Invalid transfer ID", "Neplatné ID přenosu."))
             replace(RUN / "skip", token)
-            print("Skip requested:",ascii(jobs[0]["name"]))
+            print(tr("Skip requested:", "Odeslán požadavek na přeskočení:"), repr(jobs[0]["name"]))
             return
         if args.json:
             print(json.dumps(value))
             return
-        print(f"Encoder {value['codec']} | Home Assistant {'connected' if value['connected'] else 'offline'}")
-        print(f"Ready {value['ready']} | jobs {value['jobs']} / {value.get('max_jobs',1)} | transfers {value['streams']} | "
-              f"local pause {value['paused']} | remote pause {value['remote_paused']}")
-        print(f"Receive {value['rx']/1024:.1f} KiB/s | send {value['tx']/1024:.1f} KiB/s")
-        activity = value["activity"]
-        for v in activity.get("videos", []):
-            print(f"{v.get('id','')}  {ascii(v['name'])}  elapsed {clock(v.get('elapsed'))}  remaining ~{clock(v.get('eta'))}")
-            if v.get("source_path"):
-                print("  Original:", ascii(v["source_path"]))
-        for a in activity.get("averages", []):
-            print(f"{a['minutes']} min: {a['per_min']:.2f} videos/min, {a['realtime']:.2f}x realtime")
-        for entry in activity.get("history", [])[:5]:
-            print(f"{entry['result']}  {ascii(entry['name'])}  {clock(entry['elapsed'])}")
-            if entry.get("source_path"):
-                print("  Original:", ascii(entry["source_path"]))
+        print_status(value)
 
 
 if __name__ == "__main__":
     try:
         main()
     except PermissionError:
-        sys.exit("Access denied. Use sudo immich-expander for local service controls.")
-    except (KeyError, TypeError):
-        sys.exit("Invalid client settings or status. Run immich-expander help.")
+        sys.exit(tr("Access denied. Use sudo immich-expander for local service controls.",
+                    "Přístup byl odepřen. Pro ovládání služby použij sudo immich-expander."))
+    except (KeyError, TypeError, AttributeError):
+        sys.exit(tr("Invalid client settings or status. Run immich-expander help.",
+                    "Neplatné nastavení nebo stav klienta. Spusť immich-expander help."))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        sys.exit(str(exc))
+        sys.exit(friendly_error(exc))

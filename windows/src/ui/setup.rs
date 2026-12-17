@@ -257,7 +257,7 @@ impl Desktop {
                             ui.colored_label(
                                 if dev.h264 { GOOD } else { DIM },
                                 if dev.h264 {
-                                    "H.264   ✓"
+                                    "H.264   OK"
                                 } else {
                                     "H.264   —"
                                 },
@@ -294,8 +294,8 @@ impl Desktop {
                             tr(
                                 cs,
                                 (
-                                    "No usable H.264 encoder selected. See Settings → Hardware.",
-                                    "Vyber funkční kodér H.264 v Nastavení → Hardware.",
+                                    "No usable H.264 encoder selected. See Settings > Hardware.",
+                                    "Vyber funkční kodér H.264 v Nastavení > Hardware.",
                                 ),
                             ),
                         );
@@ -434,7 +434,7 @@ impl Desktop {
                             .size(19.)
                             .strong(),
                         );
-                        ui.label(tr(cs,("Assign this PC under Offloading → Encoding rules, then test a video under Devices and pairing.","V nabídce Offloading → Pravidla kódování přiřaď počítač a v sekci Zařízení a párování vyzkoušej převod videa.")));
+                        ui.label(tr(cs,("Assign this PC under Offloading > Encoding rules, then test a video under Devices and pairing.","V nabídce Offloading > Pravidla kódování přiřaď počítač a v sekci Zařízení a párování vyzkoušej převod videa.")));
                         if action(ui, tr(cs, ("Finish setup", "Dokončit průvodce"))) {
                             let mut next = self.cfg.clone();
                             next.setup_pending = false;
@@ -466,6 +466,22 @@ impl Desktop {
 mod tests {
     use super::*;
     use crate::network::Lan;
+    #[test]
+    fn setup_and_validation_follow_the_selected_language() {
+        for language in ["cs", "en"] {
+            let cfg = Settings {
+                language: language.into(),
+                ..Settings::default()
+            };
+            let guide = Wizard::new(&cfg);
+            assert!(guide.step == Step::Hardware);
+            let error = guide.configure(&cfg, &Networks::default()).unwrap_err();
+            let cs = language == "cs";
+            let message = tr(cs, error);
+            assert!(message.contains(if cs { "Zadej" } else { "Enter" }));
+            assert!(message.contains("Home Assistant"));
+        }
+    }
     #[test]
     fn manual_network_changes_cannot_drop_the_peer_or_interrupt_transfers() {
         let mut cfg = Settings {

@@ -768,7 +768,7 @@ mod tests {
 
     #[test]
     fn settings_fit_compact_and_full_width() {
-        for (width, cs) in [(450., true), (900., true), (900., false)] {
+        for (width, cs) in [(450., true), (450., false), (900., true), (900., false)] {
             let ctx = egui::Context::default();
             configure(&ctx);
             let mut query = String::new();

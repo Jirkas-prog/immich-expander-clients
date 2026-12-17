@@ -96,7 +96,20 @@ jobs:
           zip -j "dist/Immich-Expander-$version-Linux.zip" linux/{install.py,expander.py,immich-expander.service,README.md}
           zip -j "dist/Immich-Expander-$version-macOS.zip" macos/{expander_macos.py,README.md} linux/expander.py
           (cd dist && sha256sum --check *.sha256 && sha256sum *.zip *.exe > SHA256SUMS)
+          for system in Linux macOS; do
+            package="dist/Immich-Expander-$version-$system.zip"
+            unzip -tq "$package"
+            unzip -q "$package" -d "verify-$system"
+            script=expander.py
+            if [ "$system" = macOS ]; then script=expander_macos.py; fi
+            python3 "verify-$system/$script" help --lang en
+            python3 "verify-$system/$script" help --lang cs
+          done
+          notes=(--generate-notes)
+          if [ -s "docs/release-$version.md" ]; then
+            notes=(--notes-file "docs/release-$version.md")
+          fi
           gh release create "$tag" --target "$GITHUB_SHA" --latest=true \
             --title "Immich Expander desktop $version" \
-            --notes "Windows 10/11 x64 users can run Setup.exe. Linux x86-64/ARM64 and macOS Intel/Apple Silicon users can extract their terminal client and follow README.md. Each PC creates its own pairing code. Requires the Immich Expander add-on in Home Assistant." \
+            "${notes[@]}" \
             dist/*.exe dist/*.zip dist/SHA256SUMS

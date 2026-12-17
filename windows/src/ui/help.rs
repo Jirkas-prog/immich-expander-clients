@@ -25,8 +25,8 @@ const TOPICS: &[Topic] = &[
         title: ("First setup", "První nastavení"),
         description: ("Connect this PC and verify the first conversion.", "Připojení počítače a ověření prvního převodu."),
         advice: (
-            "1. In the guide, start with H.264 on Auto and one video. The client tests the encoders on this PC.\n\n2. Enter the private IPv4 address of Home Assistant without a port. Select your trusted network or use the host’s Tailscale address.\n\n3. Copy the pairing code. In Home Assistant, open Immich Expander → Offloading → Devices and pairing → Pair computer. Name this PC and paste the code there.\n\n4. After the guide verifies contact, finish setup. Assign this PC in Offloading → Encoding rules, save and test one video from Devices and pairing.",
-            "1. V průvodci začni s automatickým výběrem H.264 a jedním videem. Aplikace sama otestuje kodéry v počítači.\n\n2. Zadej privátní IPv4 adresu Home Assistantu bez portu. Vyber důvěryhodnou síť nebo použij jeho adresu Tailscale.\n\n3. Zkopíruj párovací údaj. V Home Assistantu otevři Immich Expander → Offloading → Zařízení a párování → Spárovat počítač. Počítač pojmenuj a vlož údaj.\n\n4. Až průvodce ověří spojení, dokonči nastavení. V části Offloading → Pravidla kódování přiřaď počítač, ulož změny a v části Zařízení a párování vyzkoušej převod jednoho videa."
+            "1. In the guide, start with H.264 on Auto and one video. The client tests the encoders on this PC.\n\n2. Enter the private IPv4 address of Home Assistant without a port. Select your trusted network or use the host’s Tailscale address.\n\n3. Copy the pairing code. In Home Assistant, open Immich Expander > Offloading > Devices and pairing > Pair computer. Name this PC and paste the code there.\n\n4. After the guide verifies contact, finish setup. Assign this PC in Offloading > Encoding rules, save and test one video from Devices and pairing.",
+            "1. V průvodci začni s automatickým výběrem H.264 a jedním videem. Aplikace sama otestuje kodéry v počítači.\n\n2. Zadej privátní IPv4 adresu Home Assistantu bez portu. Vyber důvěryhodnou síť nebo použij jeho adresu Tailscale.\n\n3. Zkopíruj párovací údaj. V Home Assistantu otevři Immich Expander > Offloading > Zařízení a párování > Spárovat počítač. Počítač pojmenuj a vlož údaj.\n\n4. Až průvodce ověří spojení, dokonči nastavení. V části Offloading > Pravidla kódování přiřaď počítač, ulož změny a v části Zařízení a párování vyzkoušej převod jednoho videa."
         ),
         link: ("Open setup guide", "Otevřít průvodce"),
         target: Target::Guide,
@@ -58,8 +58,8 @@ const TOPICS: &[Topic] = &[
         title: ("No jobs", "Nepřichází úlohy"),
         description: ("The PC is connected but idle or paused.", "Počítač je připojený, ale čeká nebo je pozastavený."),
         advice: (
-            "Resume encoding where it was paused, either here in Encoder or on the device in the add-on. Check the idle timer below. In Offloading → Encoding rules, verify that this PC is assigned and has free capacity. Check the Immich video queue for waiting jobs.",
-            "Obnov kódování tam, kde jsi ho pozastavil, v Kodéru nebo u počítače v doplňku. Zkontroluj dobu nečinnosti. V části Offloading → Pravidla kódování ověř přiřazení počítače a dostupnou kapacitu. Podívej se, jestli ve frontě videí v Immichu čekají úlohy."
+            "Resume encoding where it was paused, either here in Encoder or on the device in the add-on. Check the idle timer below. In Offloading > Encoding rules, verify that this PC is assigned and has free capacity. Check the Immich video queue for waiting jobs.",
+            "Obnov kódování tam, kde jsi ho pozastavil, v Kodéru nebo u počítače v doplňku. Zkontroluj dobu nečinnosti. V části Offloading > Pravidla kódování ověř přiřazení počítače a dostupnou kapacitu. Podívej se, jestli ve frontě videí v Immichu čekají úlohy."
         ),
         link: ("Check activity and idle time", "Ověřit aktivitu a nečinnost"),
         target: Target::Settings(Group::Idle),

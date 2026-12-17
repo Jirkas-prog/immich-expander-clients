@@ -70,6 +70,7 @@ pub struct Settings {
     #[serde(default)]
     pub firewall_lan_peer: String,
     pub port: u16,
+    #[serde(default)]
     pub language: String,
 }
 fn default_limit() -> usize {
@@ -124,6 +125,24 @@ impl Settings {
             && (self.peer.is_empty() || self.peer.parse::<Ipv4Addr>().is_ok_and(is_tail))
             && matches!(self.language.as_str(), "" | "en" | "cs")
     }
+    fn decode(raw: &str) -> io::Result<Self> {
+        let settings: Self = serde_json::from_str(raw)?;
+        if !settings.valid() {
+            return Err(io::Error::other("Invalid saved settings"));
+        }
+        Ok(settings)
+    }
+
+    fn encode(&self) -> io::Result<String> {
+        if !self.valid() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid settings",
+            ));
+        }
+        Ok(serde_json::to_string(self)?)
+    }
+
     pub fn load() -> io::Result<Self> {
         let key = match RegKey::predef(HKEY_CURRENT_USER).open_subkey(KEY) {
             Ok(key) => key,
@@ -131,13 +150,7 @@ impl Settings {
             Err(e) => return Err(e),
         };
         match key.get_value::<String, _>("DesktopSettings") {
-            Ok(raw) => {
-                let v: Self = serde_json::from_str(&raw)?;
-                if !v.valid() {
-                    return Err(io::Error::other("Invalid saved settings"));
-                }
-                Ok(v)
-            }
+            Ok(raw) => Self::decode(&raw),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let legacy = key.get_raw_value("Pairing").is_ok()
                     && ["Enabled", "HomeOnly", "PeerIPv4", "Network", "HomeGateway"]
@@ -163,11 +176,9 @@ impl Settings {
         }
     }
     pub fn save(&self) -> io::Result<()> {
-        if !self.valid() {
-            return Err(io::Error::other("Invalid settings"));
-        }
+        let raw = self.encode()?;
         let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(KEY)?;
-        key.set_value("DesktopSettings", &serde_json::to_string(self)?)
+        key.set_value("DesktopSettings", &raw)
     }
 }
 pub fn autostart() -> io::Result<bool> {
@@ -287,6 +298,42 @@ pub fn pair_code(address: Ipv4Addr, settings: &Settings, key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn language_roundtrip_preserves_setup_pairing_and_limits() {
+        let fresh = Settings::default();
+        assert!(fresh.language.is_empty() && fresh.needs_guide());
+        let migrated = Settings::decode(
+            r#"{
+            "enabled":true, "home_only":true, "network":"Studio", "gateway":"",
+            "port":5051, "peer":"100.64.0.1", "max_jobs":4, "language":"en",
+            "performance":{"limits":{"idle_seconds":60},"extra_h264":"example"}
+        }"#,
+        )
+        .unwrap();
+        assert!(!migrated.needs_guide());
+        assert_eq!(migrated.language, "en");
+        let mut legacy = serde_json::to_value(&migrated).unwrap();
+        legacy.as_object_mut().unwrap().remove("language");
+        let old = Settings::decode(&legacy.to_string()).unwrap();
+        assert!(old.language.is_empty() && !old.needs_guide());
+        for mut cfg in [fresh, migrated, old] {
+            let address = Ipv4Addr::new(100, 64, 0, 2);
+            let pairing = pair_code(address, &cfg, "test");
+            let mut expected = cfg.clone();
+            for language in ["cs", "en", "cs"] {
+                cfg.language = language.to_owned();
+                cfg = Settings::decode(&cfg.encode().unwrap()).unwrap();
+                expected.language = language.to_owned();
+                assert_eq!(cfg, expected);
+                assert_eq!(pair_code(address, &cfg, "test"), pairing);
+            }
+            cfg.language = "unsupported".into();
+            assert_eq!(
+                cfg.encode().unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+    }
     #[test]
     fn new_computer_has_no_network_or_device_binding() {
         let fresh = Settings::default();

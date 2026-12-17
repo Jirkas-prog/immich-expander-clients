@@ -44,6 +44,46 @@ fn tr(cs: bool, words: Pair) -> &'static str {
         words.0
     }
 }
+const SAVE_ERROR: Pair = (
+    "Could not save your settings.",
+    "Nastavení se nepodařilo uložit.",
+);
+const STARTUP_ERROR: Pair = (
+    "Could not change startup at sign-in.",
+    "Automatické spouštění po přihlášení se nepodařilo změnit.",
+);
+
+fn preference_error(cs: bool, action: Pair, error: &std::io::Error) -> String {
+    let advice = match error.kind() {
+        std::io::ErrorKind::PermissionDenied => (
+            "Windows denied access. Check your account permissions and try again.",
+            "Windows odepřel přístup. Zkontroluj oprávnění svého účtu a zkus to znovu.",
+        ),
+        std::io::ErrorKind::InvalidInput => (
+            "Check the values you entered and try again.",
+            "Zkontroluj zadané hodnoty a zkus to znovu.",
+        ),
+        _ => (
+            "Try again. If the problem persists, check your Windows account permissions.",
+            "Zkus to znovu. Pokud potíže trvají, zkontroluj oprávnění účtu ve Windows.",
+        ),
+    };
+    let mut message = format!("{} {}", tr(cs, action), tr(cs, advice));
+    if let Some(code) = error.raw_os_error() {
+        message.push_str(&format!(" (Windows {code})"));
+    }
+    message
+}
+
+fn contact_label(traffic: &Sample) -> Pair {
+    if traffic.connected {
+        ("Connected", "Připojeno")
+    } else if traffic.jobs > 0 {
+        ("Updates delayed", "Údaje mají zpoždění")
+    } else {
+        ("No recent contact", "Bez aktuálního spojení")
+    }
+}
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Help,
@@ -122,6 +162,20 @@ struct Tray {
     toggle: MenuItem,
     quit: MenuItem,
 }
+fn tray_labels(cs: bool, enabled: bool) -> [&'static str; 3] {
+    [
+        tr(cs, ("Open Immich Expander", "Otevřít Immich Expander")),
+        if enabled {
+            tr(
+                cs,
+                ("Finish jobs and pause", "Dokončit převody a pozastavit"),
+            )
+        } else {
+            tr(cs, ("Enable encoding", "Povolit kódování"))
+        },
+        tr(cs, ("Quit", "Ukončit")),
+    ]
+}
 impl Tray {
     fn new(
         ctx: &egui::Context,
@@ -174,17 +228,10 @@ impl Tray {
         })
     }
     fn labels(&self, cs: bool, enabled: bool) {
-        self.open
-            .set_text(tr(cs, ("Open Immich Expander", "Otevřít Immich Expander")));
-        self.toggle.set_text(if enabled {
-            tr(
-                cs,
-                ("Finish jobs and pause", "Dokončit převody a pozastavit"),
-            )
-        } else {
-            tr(cs, ("Enable encoding", "Povolit kódování"))
-        });
-        self.quit.set_text(tr(cs, ("Quit", "Ukončit")));
+        let [open, toggle, quit] = tray_labels(cs, enabled);
+        self.open.set_text(open);
+        self.toggle.set_text(toggle);
+        self.quit.set_text(quit);
     }
 }
 pub struct Desktop {
@@ -208,7 +255,7 @@ pub struct Desktop {
     hidden: bool,
     startup_frame: bool,
     quitting: bool,
-    auto: bool,
+    auto: Option<bool>,
     gpu: Option<Result<(), String>>,
     gpu_busy: bool,
     firewall_busy: bool,
@@ -280,7 +327,7 @@ impl Desktop {
             hidden,
             startup_frame: true,
             quitting: false,
-            auto: settings::autostart()?,
+            auto: settings::autostart().ok(),
             gpu: None,
             gpu_busy: false,
             firewall_busy: false,
@@ -294,9 +341,15 @@ impl Desktop {
     }
     fn save(&mut self, cfg: Settings) -> bool {
         if let Err(e) = cfg.save() {
-            self.feedback = e.to_string();
+            let cs = if self.first {
+                cfg.language == "cs"
+            } else {
+                self.cs()
+            };
+            self.feedback = preference_error(cs, SAVE_ERROR, &e);
             return false;
         }
+        self.feedback.clear();
         self.tray
             .labels(cfg.language == "cs", cfg.enabled && !cfg.drain);
         self.draft.enabled = cfg.enabled;
@@ -449,13 +502,7 @@ impl Desktop {
                     );
                 }
             });
-            let online = if s.traffic.connected {
-                ("Connected", "Připojeno")
-            } else if s.traffic.jobs > 0 {
-                ("Updates delayed", "Údaje mají zpoždění")
-            } else {
-                ("No recent contact", "Bez aktuálního spojení")
-            };
+            let online = contact_label(&s.traffic);
             let intake = if s.ready {
                 ("Ready", "Připraven")
             } else if full(s, self.cfg.max_jobs) {
@@ -558,8 +605,8 @@ impl Desktop {
                     tr(
                         cs,
                         (
-                            "New jobs are paused in the add-on under Offloading → Devices and pairing.",
-                            "Příjem úloh je pozastavený v doplňku v části Offloading → Zařízení a párování.",
+                            "New jobs are paused in the add-on under Offloading > Devices and pairing.",
+                            "Příjem úloh je pozastavený v doplňku v části Offloading > Zařízení a párování.",
                         ),
                     ),
                 );
@@ -627,12 +674,12 @@ impl Desktop {
                     "1. Zkopíruj párovací údaj tohoto počítače.",
                 ),
             ));
-            ui.label(tr(cs,("2. In the add-on, open Offloading → Devices and pairing → Pair computer. Name this PC and paste the code.","2. V doplňku otevři Offloading → Zařízení a párování → Spárovat počítač. Pojmenuj počítač a vlož údaj.")));
+            ui.label(tr(cs,("2. In the add-on, open Offloading > Devices and pairing > Pair computer. Name this PC and paste the code.","2. V doplňku otevři Offloading > Zařízení a párování > Spárovat počítač. Pojmenuj počítač a vlož údaj.")));
             ui.label(tr(
                 cs,
                 (
-                    "3. Under Offloading → Encoding rules, assign this PC and save its priority.",
-                    "3. V nabídce Offloading → Pravidla kódování přiřaď počítač a ulož jeho pořadí.",
+                    "3. Under Offloading > Encoding rules, assign this PC and save its priority.",
+                    "3. V nabídce Offloading > Pravidla kódování přiřaď počítač a ulož jeho pořadí.",
                 ),
             ));
             ui.colored_label(design::WARN, tr(cs, (
@@ -853,7 +900,7 @@ impl Desktop {
                     .size(18.),
             );
             if let (Some(peer), Some(local)) = (target.peer, target.local) {
-                ui.monospace(format!("{peer} → {local}  ·  TCP {}", target.port));
+                ui.monospace(format!("{peer} -> {local}  ·  TCP {}", target.port));
             } else {
                 ui.label(tr(cs,("Save the Home Assistant address and connect this computer to the network to open the port.","Pro otevření portu ulož adresu Home Assistantu a připoj počítač k síti.")));
             }
@@ -965,7 +1012,16 @@ impl Desktop {
                     .strong()
                     .size(18.),
             );
-            let mut value = self.auto;
+            let Some(mut value) = self.auto else {
+                ui.label(tr(cs, (
+                    "Could not read the Windows startup setting. Check your account permissions.",
+                    "Nastavení spouštění ve Windows se nepodařilo načíst. Zkontroluj oprávnění svého účtu.",
+                )));
+                if ui.button(tr(cs, ("Try again", "Zkusit znovu"))).clicked() {
+                    self.auto = settings::autostart().ok();
+                }
+                return;
+            };
             if ui
                 .checkbox(
                     &mut value,
@@ -980,8 +1036,11 @@ impl Desktop {
                 .changed()
             {
                 match std::env::current_exe().and_then(|exe| settings::set_autostart(value, &exe)) {
-                    Ok(()) => self.auto = value,
-                    Err(e) => self.feedback = e.to_string(),
+                    Ok(()) => {
+                        self.auto = Some(value);
+                        self.feedback.clear();
+                    }
+                    Err(e) => self.feedback = preference_error(cs, STARTUP_ERROR, &e),
                 }
             }
             ui.colored_label(DIM,tr(cs,("Closing the window keeps the encoder in the notification area. To stop it, choose Quit from the tray menu.","Zavřením okna se kodér přesune do oznamovací oblasti. Úplně ho vypneš volbou Ukončit v nabídce u hodin.")));
@@ -1372,7 +1431,7 @@ fn video_activity(
                     let size = |n: u64| format!("{:.2} MiB", n as f64 / 1048576.);
                     if let Some(dst) = row.output_bytes.filter(|_| src > 0) {
                         ui.label(format!(
-                            "{} → {}   ·   {} {} ({:+.1} %)",
+                            "{} -> {}   ·   {} {} ({:+.1} %)",
                             size(src),
                             size(dst),
                             size(src.abs_diff(dst)),
@@ -1484,6 +1543,13 @@ impl eframe::App for Desktop {
         } else {
             22
         };
+        if !self.feedback.is_empty() {
+            egui::TopBottomPanel::bottom("desktop-feedback")
+                .frame(egui::Frame::new().fill(PANEL).inner_margin(12))
+                .show(ctx, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&self.feedback).color(ACC)).wrap());
+                });
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -1520,10 +1586,6 @@ impl eframe::App for Desktop {
                                 Page::Settings => self.preferences(ui, &s),
                             }
                         }
-                        if !self.feedback.is_empty() {
-                            ui.add_space(6.);
-                            ui.colored_label(ACC, &self.feedback);
-                        }
                     });
             });
         // eframe shows its root window after the very first paint, even for a tray launch.
@@ -1538,5 +1600,60 @@ impl eframe::App for Desktop {
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preference_errors_are_actionable_and_do_not_echo_private_details() {
+        let denied = std::io::Error::from_raw_os_error(5);
+        for cs in [false, true] {
+            for action in [SAVE_ERROR, STARTUP_ERROR] {
+                let message = preference_error(cs, action, &denied);
+                assert!(message.starts_with(tr(cs, action)));
+                assert!(message.contains(if cs { "oprávnění" } else { "permissions" }));
+                assert!(message.ends_with("(Windows 5)"));
+                let error = std::io::Error::other("private details");
+                assert!(!preference_error(cs, action, &error).contains("private details"));
+            }
+        }
+    }
+
+    #[test]
+    fn tray_and_disconnection_follow_the_selected_language() {
+        let mut sample = Sample::default();
+        for cs in [true, false, true] {
+            let [open, pause, quit] = tray_labels(cs, true);
+            assert!(open.starts_with(if cs { "Otevřít" } else { "Open" }));
+            assert_eq!(quit, if cs { "Ukončit" } else { "Quit" });
+            assert_ne!(pause, tray_labels(cs, false)[1]);
+            sample.connected = false;
+            sample.jobs = 0;
+            assert_eq!(
+                tr(cs, contact_label(&sample)),
+                if cs {
+                    "Bez aktuálního spojení"
+                } else {
+                    "No recent contact"
+                }
+            );
+            sample.jobs = 1;
+            assert_eq!(
+                tr(cs, contact_label(&sample)),
+                if cs {
+                    "Údaje mají zpoždění"
+                } else {
+                    "Updates delayed"
+                }
+            );
+            sample.connected = true;
+            assert_eq!(
+                tr(cs, contact_label(&sample)),
+                if cs { "Připojeno" } else { "Connected" }
+            );
+        }
     }
 }

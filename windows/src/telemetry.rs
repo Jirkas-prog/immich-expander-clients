@@ -605,14 +605,38 @@ mod tests {
     #[test]
     #[ignore = "requires Python and the bundled protocol reference"]
     fn receive_activity_from_paired_addon() {
-        use std::{net::TcpListener, process::Command, thread};
+        use std::{net::TcpListener, process::Command, thread, time::Duration};
+        let reference = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/reference");
+        assert!(
+            reference.join("monitor.py").is_file(),
+            "Missing protocol reference"
+        );
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let meter = Meter::default();
         let addr = listener.local_addr().unwrap().to_string();
         thread::scope(|scope| {
             let handler = scope.spawn(|| {
                 for round in 0..2 {
-                    let (s, _) = listener.accept().unwrap();
+                    // A missing Python interpreter or a failed poll must not block scope cleanup.
+                    // The initial poll includes Python startup on the Windows host.
+                    let timeout = if round == 0 { 120 } else { 15 };
+                    let deadline = std::time::Instant::now() + Duration::from_secs(timeout);
+                    let s = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                assert!(
+                                    std::time::Instant::now() < deadline,
+                                    "Missing poll {round}"
+                                );
+                                thread::sleep(Duration::from_millis(5));
+                            }
+                            Err(e) => panic!("Failed to accept poll {round}: {e}"),
+                        }
+                    };
+                    s.set_nonblocking(false).unwrap();
+                    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                     meter
                         .respond(&s, b"ephemeral-test", true, |drain| {
                             [if drain { 2 } else { 0 }, 1]
@@ -627,15 +651,13 @@ mod tests {
 summary={"protocol":2,"skipProtocol":1,"drain":True,"videos":[{"id":"1234567890abcdef1234567890abcdef","canSkip":True,"name":"video-test.mp4","position":24,"duration":60}],"coverage":60,"averages":[{"minutes":1,"per_min":2,"realtime":1.5}]}
 summary["videos"][0].update(source_path="/media/sample/clip.mp4",windows_path=r"M:\sample\clip.mp4")
 r=monitor.poll({"address":sys.argv[1],"secret":"ephemeral-test"},summary)
-assert r["remoteDrain"] and r["streams"]==1
+assert r.get("remoteDrain") and r["streams"]==1, r.get("state")
 r=monitor.poll({"address":sys.argv[1],"secret":"ephemeral-test"},summary)
-assert r["skipJob"] == summary["videos"][0]["id"]
+assert r.get("skipJob") == summary["videos"][0]["id"], r.get("state")
 "#;
             let status = Command::new("python")
-                .args(["-c", code, &addr])
-                .current_dir(
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/reference"),
-                )
+                .args(["-B", "-S", "-c", code, &addr])
+                .current_dir(&reference)
                 .status()
                 .unwrap();
             assert!(status.success());

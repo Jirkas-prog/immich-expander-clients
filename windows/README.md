@@ -2,15 +2,15 @@
 
 [All clients](https://github.com/Jirkas-prog/immich-expander-clients) · [Home Assistant app](https://github.com/Jirkas-prog/home-assistant-addons/tree/main/video_tunnel) · [Releases](https://github.com/Jirkas-prog/immich-expander-clients/releases)
 
-Immich Expander 0.10.0 runs in the notification area on Windows 10/11 x64. Home Assistant assigns videos by priority and available capacity. This PC decides when to accept work and which GPU or CPU encoder to use. Immich controls the output codec, resolution and bitrate.
+Immich Expander runs in the notification area on Windows 10/11 x64. Home Assistant assigns videos by priority and available capacity. This PC decides when to accept work and which GPU or CPU encoder to use. Immich controls the output codec, resolution and bitrate.
 
-![Windows client illustration](../docs/windows.webp)
+![Windows client settings](../store/immich-windows/preview.jpg)
 
-*Illustration with sample data.*
+*Settings screen with sample data.*
 
 ## Install
 
-Download [Immich Expander Setup for Windows x64](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.0/Immich-Expander-0.10.0-Windows-x64-Setup.exe) and run it under your own Windows account. The installer includes the encoder, verifies the files and creates a Start menu shortcut. No NVIDIA card, Rust installation or separate FFmpeg download is required. The graphical interface needs a working OpenGL graphics driver. This build targets Windows 10 and 11 on x86-64.
+Download the Windows x64 installer from the [client download guide](https://github.com/Jirkas-prog/immich-expander-clients#readme) and run it under your own Windows account. The installer includes the encoder, verifies the files and creates a Start menu shortcut. No NVIDIA card, Rust installation or separate FFmpeg download is required. The graphical interface needs a working OpenGL graphics driver. This build targets Windows 10 and 11 on x86-64.
 
 1. Choose English or Czech. **Setup guide → Hardware** runs local test encodes. Leave H.264 on Auto or select a verified encoder. A new computer starts with one concurrent video.
 2. In **Network**, enter your Home Assistant host’s private IPv4 address without a port. Choose its network or use its Tailscale address. The wizard restricts new connections to that host.

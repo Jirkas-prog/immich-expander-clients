@@ -101,8 +101,8 @@ impl Desktop {
                 tr(
                     cs,
                     (
-                        "Choose an available H.264 encoder in Settings → Hardware.",
-                        "V Nastavení → Hardware vyber dostupný kodér H.264.",
+                        "Choose an available H.264 encoder in Settings > Hardware.",
+                        "V Nastavení > Hardware vyber dostupný kodér H.264.",
                     ),
                 ),
             );

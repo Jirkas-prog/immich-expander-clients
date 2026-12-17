@@ -1,12 +1,12 @@
 # Immich Expander for macOS
 
-[All clients](https://github.com/Jirkas-prog/immich-expander-clients) · [Home Assistant app](https://github.com/Jirkas-prog/home-assistant-addons/tree/main/video_tunnel) · [Releases](https://github.com/Jirkas-prog/immich-expander-clients/releases) · [Download 0.10.0](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.0/Immich-Expander-0.10.0-macOS.zip)
+[All downloads](https://github.com/Jirkas-prog/immich-expander-clients#readme) · [Český návod](https://github.com/Jirkas-prog/immich-expander-clients/blob/main/README.cs.md) · [Home Assistant app](https://github.com/Jirkas-prog/home-assistant-addons/tree/main/video_tunnel) · [Releases](https://github.com/Jirkas-prog/immich-expander-clients/releases)
 
 This terminal client uses CPU H.264 (libx264) on Apple Silicon and Intel Macs.
 It requires Python 3.10 or later and a trusted private IPv4 LAN shared with Home Assistant.
 It runs as your user, with no background installation. VideoToolbox is not used.
 
-![macOS client illustration](../docs/macos.webp)
+![Terminal capture with sample data](https://raw.githubusercontent.com/Jirkas-prog/immich-expander-clients/main/store/immich-macos/preview.jpg)
 
 *Illustration with sample data.*
 
@@ -20,6 +20,12 @@ instructions without installing anything. For scripted setup supply
 `--assistant` explicitly and replace the example address below.
 When using the source repository, open `macos` and keep its sibling
 `linux` in place.
+
+The client uses the terminal's language on first launch. To select Czech
+explicitly, use `python3 expander_macos.py setup --lang cs`. After setup,
+run `python3 expander_macos.py help --lang en` or replace `en` with `cs`
+to save a new language without changing the pairing. Commands, pairing
+codes and the output of `status --json` stay the same in both languages.
 
 ```sh
 python3 expander_macos.py setup --assistant 10.0.0.10
@@ -72,7 +78,13 @@ Run `python3 expander_macos.py help` for offline guidance.
 - **Connected but idle** — Check both pauses, priority, job limits and the video queue. Clear the local pause with `resume`. Clear the remote pause in the add-on.
 - **Encoder error** — Run `python3 expander_macos.py check` for a local five-frame test. Setup retains omitted settings for the same Home Assistant address.
 
-## Storage and removal
+## Updates and removal
+
+Pause new jobs, wait for all transfers to finish, then stop the worker with
+Control+C. Extract the new ZIP in a separate folder. Open Terminal there,
+run `python3 expander_macos.py check`, then restart with `serve`. The client
+reuses the existing settings and pairing key. To go back, stop the worker
+and run `serve` from the previous folder.
 
 The local encoder, licenses, settings and pairing key live in
 `~/.immich-expander`. To uninstall, unassign and unpair the Mac in the add-on,
