@@ -12,13 +12,13 @@ Videa z Immichu může převádět počítač s Windows, Linuxem nebo macOS. V H
 
 *Kliknutím na systém přejdete k návodu. [Snímky obrazovky obsahují ukázková data.](docs/previews.md)*
 
-| Systém | Kódování | Stažení 0.10.0 |
+| Systém | Kódování | Stažení 0.10.1 |
 | --- | --- | --- |
-| Windows 10 nebo 11 x64 | NVIDIA NVENC, Intel Quick Sync, AMD AMF nebo procesor | [Instalátor EXE](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.0/Immich-Expander-0.10.0-Windows-x64-Setup.exe) · [ZIP](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.0/Immich-Expander-0.10.0-Windows-x64.zip) |
-| Linux x86-64 nebo ARM64 se systemd | NVIDIA NVENC, VA-API nebo procesor | [ZIP pro Linux](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.0/Immich-Expander-0.10.0-Linux.zip) |
-| macOS na Intelu nebo Apple Silicon | Procesor s libx264 | [ZIP pro macOS](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.0/Immich-Expander-0.10.0-macOS.zip) |
+| Windows 10 nebo 11 x64 | NVIDIA NVENC, Intel Quick Sync, AMD AMF nebo procesor | [Instalátor EXE](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-Windows-x64-Setup.exe) · [ZIP](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-Windows-x64.zip) |
+| Linux x86-64 nebo ARM64 se systemd | NVIDIA NVENC, VA-API nebo procesor | [ZIP pro Linux](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-Linux.zip) |
+| macOS na Intelu nebo Apple Silicon | Procesor s libx264 | [ZIP pro macOS](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-macOS.zip) |
 
-[Kontrolní součty SHA-256](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.0/SHA256SUMS) · [Vydání 0.10.0](https://github.com/Jirkas-prog/immich-expander-clients/releases/tag/immich-expander-desktop-v0.10.0) · [Všechna vydání](https://github.com/Jirkas-prog/immich-expander-clients/releases)
+[Kontrolní součty SHA-256](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/SHA256SUMS) · [Vydání 0.10.1](https://github.com/Jirkas-prog/immich-expander-clients/releases/tag/immich-expander-desktop-v0.10.1) · [Všechna vydání](https://github.com/Jirkas-prog/immich-expander-clients/releases)
 
 ## Instalace a výběr jazyka
 
