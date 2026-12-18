@@ -1,10 +1,11 @@
 [CmdletBinding()]
 param(
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'target\package'),
+    [string]$OutputDirectory,
     [string]$EncoderArchive,
     [string]$Binary
 )
 $ErrorActionPreference = 'Stop'
+if (!$OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot 'target\package' }
 $version = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'Cargo.toml')), '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
 if (!$version) { throw 'Missing client version.' }
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

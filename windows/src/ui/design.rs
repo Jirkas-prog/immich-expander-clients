@@ -2,8 +2,9 @@
 use super::*;
 use egui::{vec2, Align, Align2, FontId, Rect, Sense, Stroke};
 
-const FIELD: C = C::from_rgb(33, 33, 33);
-const SELECTED: C = C::from_rgb(18, 21, 24);
+const FIELD: C = C::from_rgb(23, 31, 43);
+const SELECTED: C = C::from_rgb(32, 43, 57);
+const RAIL: C = C::from_rgb(11, 15, 22);
 const MUTED_BLUE: C = C::from_rgb(30, 42, 59);
 pub(super) const WARN: C = C::from_rgb(255, 202, 132);
 
@@ -284,7 +285,7 @@ pub(super) fn chrome(
     let mut searching = false;
     egui::TopBottomPanel::top("mast")
         .exact_height(64.)
-        .frame(egui::Frame::new().fill(BG))
+        .frame(egui::Frame::new().fill(RAIL))
         .show(ctx, |ui| {
             let rect = ui.max_rect();
             let p = ui.painter();
@@ -324,12 +325,26 @@ pub(super) fn chrome(
         .exact_width(rail)
         .resizable(false)
         .show_separator_line(false)
-        .frame(egui::Frame::new().fill(BG))
+        .frame(egui::Frame::new().fill(RAIL))
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 4.;
-            ui.add_space(14.);
+            ui.add_space(10.);
+            let tall = ui.available_height() >= 420.;
+            if wide && tall {
+                ui.add_space(6.);
+                ui.horizontal(|ui| {
+                    ui.add_space(18.);
+                    ui.label(
+                        RichText::new(tr(cs, ("WORKSPACE", "PRACOVNÍ PROSTOR")))
+                            .color(DIM)
+                            .size(11.)
+                            .strong(),
+                    );
+                });
+            }
             for (target, glyph, words) in [
                 (Page::Encoder, Glyph::Video, ("Encoder", "Kodér")),
+                (Page::Ai, Glyph::Chip, ("AI offloading", "Offloading AI")),
                 (Page::Pairing, Glyph::Pair, ("Pairing", "Párování")),
                 (Page::Network, Glyph::Network, ("Network", "Síť")),
                 (Page::Settings, Glyph::Gear, ("Settings", "Nastavení")),
@@ -338,7 +353,14 @@ pub(super) fn chrome(
             ] {
                 let label = tr(cs, words);
                 let active = *page == target;
-                let (rect, response) = ui.allocate_exact_size(vec2(rail - 3., 44.), Sense::click());
+                if target == Page::Settings && tall {
+                    ui.add_space(5.);
+                    ui.separator();
+                    ui.add_space(5.);
+                }
+                let height = if tall { 44. } else { 38. };
+                let (outer, response) = ui.allocate_exact_size(vec2(rail, height), Sense::click());
+                let rect = outer.shrink2(vec2(if wide { 9. } else { 5. }, 0.));
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(
                         egui::WidgetType::SelectableLabel,
@@ -348,22 +370,20 @@ pub(super) fn chrome(
                     )
                 });
                 if active || response.hovered() || response.has_focus() {
-                    ui.painter().rect_filled(
-                        rect,
-                        egui::CornerRadius {
-                            nw: 0,
-                            ne: 22,
-                            sw: 0,
-                            se: 22,
-                        },
-                        if active { SELECTED } else { FIELD },
-                    );
+                    ui.painter()
+                        .rect_filled(rect, 22., if active { SELECTED } else { FIELD });
                 }
-                let color = if active { ACC } else { TEXT };
-                draw(ui, rect.left_center() + vec2(28., 0.), glyph, color);
+                let color = if active {
+                    ACC
+                } else if response.hovered() {
+                    TEXT
+                } else {
+                    DIM
+                };
+                draw(ui, rect.left_center() + vec2(25., 0.), glyph, color);
                 if wide {
                     ui.painter().text(
-                        rect.left_center() + vec2(52., 0.),
+                        rect.left_center() + vec2(47., 0.),
                         Align2::LEFT_CENTER,
                         label,
                         FontId::proportional(15.),

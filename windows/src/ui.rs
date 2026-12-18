@@ -1,3 +1,4 @@
+mod ai;
 mod design;
 mod help;
 mod performance;
@@ -29,8 +30,8 @@ use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
 
-const BG: C = C::BLACK;
-const PANEL: C = C::from_rgb(23, 23, 23);
+const BG: C = C::from_rgb(6, 8, 12);
+const PANEL: C = C::from_rgb(16, 21, 29);
 const EDGE: C = C::from_rgb(40, 54, 68);
 const TEXT: C = C::from_rgb(237, 241, 249);
 const DIM: C = C::from_rgb(169, 181, 201);
@@ -89,6 +90,7 @@ enum Page {
     Help,
     Setup,
     Encoder,
+    Ai,
     Pairing,
     Network,
     Settings,
@@ -357,6 +359,7 @@ impl Desktop {
         self.draft.setup_deferred = cfg.setup_deferred;
         self.draft.drain = cfg.drain;
         self.draft.performance = cfg.performance.clone();
+        self.draft.ai = cfg.ai;
         self.draft.max_jobs = cfg.max_jobs;
         self.draft.language = cfg.language.clone();
         self.cfg = cfg.clone();
@@ -1581,6 +1584,7 @@ impl eframe::App for Desktop {
                                 Page::Help => self.help(ui, &s),
                                 Page::Setup => self.setup_guide(ui, &s),
                                 Page::Encoder => self.encoder(ui, &s),
+                                Page::Ai => self.ai(ui, &s),
                                 Page::Pairing => self.pairing(ui, ctx, &s),
                                 Page::Network => self.network(ui, &s),
                                 Page::Settings => self.preferences(ui, &s),

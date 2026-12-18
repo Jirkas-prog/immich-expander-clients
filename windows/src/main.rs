@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod ai;
 mod encoder;
 mod firewall;
 mod governor;
@@ -49,7 +50,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let key_ok = settings::pairing_readable();
         println!(
             "{}",
-            serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"enabled":cfg.enabled,"maxJobs":cfg.max_jobs,"drain":cfg.drain,"limits":cfg.performance.limits,"homeOnly":cfg.home_only,"mode":format!("{mode:?}"),"endpoint":address.map(|a|format!("{a}:{}",cfg.port)),"selectedProfiles":nets.lans.len(),"atHomeOrAllowed":route.is_some(),"autostart":settings::autostart()?,"pairingReadable":key_ok})
+            serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"enabled":cfg.enabled,"maxJobs":cfg.max_jobs,"drain":cfg.drain,"limits":cfg.performance.limits,"homeOnly":cfg.home_only,"mode":format!("{mode:?}"),"endpoint":address.map(|a|format!("{a}:{}",cfg.port)),"selectedProfiles":nets.lans.len(),"atHomeOrAllowed":route.is_some(),"autostart":settings::autostart()?,"pairingReadable":key_ok,"ai":cfg.ai})
         );
         return Ok(());
     }

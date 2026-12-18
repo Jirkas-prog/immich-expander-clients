@@ -93,16 +93,32 @@ class Installation(unittest.TestCase):
             self.assertIn("10.0.0.20:5100", out.getvalue())
             cfg = json.loads(install.CONFIG.read_text())
             self.assertEqual((cfg["language"], cfg["max_jobs"], cfg["codec"]), (lang, 3, "x264"))
-            self.assertEqual(install.CLI.read_bytes(), (install.SOURCE / "expander.py").read_bytes())
+            self.assertEqual(install.CLI.read_bytes(), (install.SOURCE / "expander.py").read_text(encoding="utf-8").encode())
+            self.assertTrue(install.CLI.read_bytes().startswith(b"#!/usr/bin/env python3\n"))
             self.assertIn("DevicePolicy=closed", install.UNIT.read_text())
             self.assertEqual(install.CONFIG.stat().st_mode & 0o777, 0o644)
             self.assertEqual(install.CLI.stat().st_mode & 0o777, 0o755)
             if options is fresh:
                 del cfg["language"]  # Simulate the previous version's installed profile.
                 cfg["custom"] = "Dlouhý název"
+                cfg.update(ai_tasks=["clip", "ocr"], max_ai=2)
                 install.CONFIG.write_text(json.dumps(cfg))
             else:
                 self.assertEqual(cfg["custom"], "Dlouhý název")
+                self.assertEqual((cfg["ai_tasks"], cfg["max_ai"]), (["clip", "ocr"], 2))
+
+    def test_updating_while_ai_is_active_leaves_running_installation_untouched(self):
+        (install.ROOT / "encoder-7.0.0-amd64").mkdir(parents=True)
+        (install.RUN / "status.json").write_text(json.dumps(dict(timestamp=time.time(), jobs=0, streams=0,
+                                                                ai={"active": 1})))
+        with patch.object(sys, "argv", ["install.py", "--assistant", "10.0.0.1", "--listen", "10.0.0.2"]), \
+                patch.object(os, "geteuid", return_value=0, create=True), \
+                patch.object(install, "select_encoder", return_value=("x264", [])), \
+                patch.object(subprocess, "run") as process, patch("sys.stdout", new_callable=io.StringIO):
+            with self.assertRaises(RuntimeError):
+                install.install()
+        process.assert_not_called()
+        self.assertFalse(install.CLI.exists())
 
     def test_offline_guide_does_not_require_root_or_systemd(self):
         with patch.object(sys, "argv", ["install.py", "--guide"]), patch.object(install, "guide") as guide, \

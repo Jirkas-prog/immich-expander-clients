@@ -72,6 +72,27 @@ class MacSetup(unittest.TestCase):
             self.assertEqual(mac.expander.key(), key)
             self.assertNotIn("VT3.",out.getvalue())
 
+    def test_ai_opt_in_and_upgrade_preserve_pairing_both_architectures(self):
+        with patch.object(mac, "install_encoder"), patch.object(mac.platform, "system", return_value="Darwin"), \
+                patch.object(os, "geteuid", return_value=501), patch.object(mac.expander, "ai_crypto"), \
+                patch.object(mac.expander, "ai_http", return_value=(200, b"")):
+            for machine in ("arm64", "x86_64"):
+                with patch.object(mac.platform, "machine", return_value=machine), \
+                        patch("sys.stdout", new_callable=io.StringIO) as out:
+                    mac.setup(mac.paths(self.home, machine), ["--assistant", "10.0.0.1", "--listen", "10.0.0.2"])
+                    secret = mac.expander.key()
+                    with patch.object(sys, "argv", ["expander_macos.py", "ai", "--tasks", "ocr",
+                                                   "--max-ai", "2", "--lang", "cs"]):
+                        mac.main()
+                    self.assertIn("Povolené úlohy AI", out.getvalue())
+                    mac.setup(mac.paths(self.home, machine), [])
+                    self.assertEqual(mac.expander.ai_settings(mac.expander.settings()), ([3], 2))
+                    with patch.object(sys, "argv", ["expander_macos.py", "ai", "--tasks", "off", "--lang", "en"]):
+                        mac.main()
+                    self.assertIn("disabled", out.getvalue())
+                    self.assertEqual(mac.expander.ai_settings(mac.expander.settings()), ([], 2))
+                    self.assertEqual(mac.expander.key(), secret)
+
     def test_help_and_redirected_first_run_have_no_side_effects(self):
         for args in ([], ["--help"], ["help"], ["guide"]):
             with patch.object(sys,"argv",["expander_macos.py",*args]), patch("sys.stdin",io.StringIO()), \

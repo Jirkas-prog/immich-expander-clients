@@ -69,6 +69,25 @@ for example `--listen 10.0.0.20 --port 5050 --max-jobs 2`. The default limit is
 one job, configurable from 1 to 8. Pair again if the Mac's address or port changes.
 Reserve both LAN addresses on the router to avoid changes.
 
+## Optional AI offloading
+
+AI starts disabled. A paired Home Assistant app with AI routing can send Smart Search (`clip`), face detection (`face`) and text recognition (`ocr`) requests to this computer. The same private address, port and pairing key serve video and AI. Allow only your Home Assistant host in the firewall. The AI channel uses authenticated encryption. Keep the existing LAN restrictions for video.
+
+1. Install Python's `cryptography` package in the interpreter used by the client. For a dedicated environment, run `python3 -m venv .venv`, `source .venv/bin/activate` and `python3 -m pip install cryptography`. Activate the same environment in both Terminal windows. Video-only use has no new dependency.
+2. Run [Immich Machine Learning](https://docs.immich.app/guides/remote-machine-learning/) locally at the same version as your Immich server. Bind its HTTP port to **127.0.0.1:13003** only. The client does not install Docker or expose this service. If following Immich's Compose instructions, replace the port mapping with `127.0.0.1:13003:3003`. Verify `curl --fail http://127.0.0.1:13003/ping` prints `pong`. Allow memory for the models in addition to the video encoder budget.
+3. Choose allowed tasks and a shared AI concurrency limit from 1 to 8. Start with one. Newly enabled tasks require a matching assignment in Immich Expander. Only enable trusted devices because they receive image previews and search text.
+
+```sh
+python3 expander_macos.py ai --tasks clip,face,ocr --max-ai 1
+python3 expander_macos.py ai
+python3 expander_macos.py status
+```
+
+Use `ai --tasks ocr` to allow only text recognition, `ai --max-ai 2` to change the limit or `ai --tasks off` to disable new AI requests. Choices persist in the existing configuration and take effect on the next request. Changes leave active requests running. `pause` stops new AI and video jobs locally. The video-specific remote pause and video slot limit remain separate. Use the AI rules in Home Assistant to control assignment. For interfaces in Czech or English, add `--lang cs` or `--lang en`.
+
+The `ai` command checks local service health. Model loading happens on first use and can take longer. If the check fails, review the container version and port. The client keeps your choices so you can retry the check. While AI is enabled, `status --json` includes `ai.tasks`, `ai.limit`, `ai.active` and `ai.completed` since worker start. Wait for active AI requests and video transfers to finish before upgrading. Disable AI in the client before stopping the local ML service.
+
+
 ## Help and troubleshooting
 
 Run `python3 expander_macos.py help` for offline guidance.

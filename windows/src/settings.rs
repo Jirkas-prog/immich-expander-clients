@@ -58,6 +58,8 @@ pub struct Settings {
     pub setup_deferred: bool,
     #[serde(default)]
     pub performance: Performance,
+    #[serde(default)]
+    pub ai: crate::ai::Policy,
     #[serde(default = "default_limit")]
     pub max_jobs: usize,
     pub enabled: bool,
@@ -80,6 +82,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             performance: Performance::default(),
+            ai: crate::ai::Policy::default(),
             setup_pending: true,
             setup_deferred: false,
             max_jobs: 1,
@@ -114,6 +117,7 @@ impl Settings {
 
     pub fn valid(&self) -> bool {
         (1..=8).contains(&self.max_jobs)
+            && (1..=8).contains(&self.ai.limit)
             && self.performance.valid()
             && self.port >= 1024
             && (self.firewall_lan_peer.is_empty()
@@ -298,6 +302,22 @@ pub fn pair_code(address: Ipv4Addr, settings: &Settings, key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ai_is_opt_in_on_upgrade_and_independent_of_video() {
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("ai");
+        let mut cfg = Settings::decode(&old.to_string()).unwrap();
+        assert_eq!(cfg.ai.tasks, [false; 3]);
+        cfg.ai.tasks = [true, false, true];
+        cfg.ai.limit = 2;
+        assert_eq!(Settings::decode(&cfg.encode().unwrap()).unwrap(), cfg);
+        assert_eq!(cfg.max_jobs, 1);
+        cfg.ai.limit = 0;
+        assert!(cfg.encode().is_err());
+        cfg.ai.limit = 9;
+        assert!(cfg.encode().is_err());
+    }
+
     #[test]
     fn language_roundtrip_preserves_setup_pairing_and_limits() {
         let fresh = Settings::default();

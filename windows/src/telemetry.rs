@@ -316,11 +316,6 @@ impl Meter {
         // One deadline for the entire challenge, even for a client sending one byte at a time.
         let deadline = started + Duration::from_secs(6);
         socket.set_write_timeout(Some(Duration::from_secs(2)))?;
-        let mut magic = [0; 4];
-        read_by(socket, &mut magic, deadline)?;
-        if &magic != MAGIC {
-            return Err(io::Error::other("Unknown status request"));
-        }
         let mut nonce = [0u8; 32];
         if unsafe {
             BCryptGenRandom(
@@ -436,7 +431,11 @@ impl Meter {
         Ok(())
     }
 }
-fn read_by(mut socket: &TcpStream, mut buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+pub(crate) fn read_by(
+    mut socket: &TcpStream,
+    mut buf: &mut [u8],
+    deadline: Instant,
+) -> io::Result<()> {
     while !buf.is_empty() {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -637,6 +636,9 @@ mod tests {
                     };
                     s.set_nonblocking(false).unwrap();
                     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    let mut magic = [0; 4];
+                    read_by(&s, &mut magic, deadline).unwrap();
+                    assert_eq!(&magic, MAGIC);
                     meter
                         .respond(&s, b"ephemeral-test", true, |drain| {
                             [if drain { 2 } else { 0 }, 1]

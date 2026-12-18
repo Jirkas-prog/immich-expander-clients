@@ -5,10 +5,12 @@ import asyncio
 import base64
 import errno
 import hmac
+import http.client
 import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
 import struct
@@ -17,7 +19,12 @@ import sys
 import tempfile
 import time
 
-VERSION = "0.10.1"
+VERSION = "0.11.0"
+AI_TASKS = ("clip", "face", "ocr")
+AI_MAGIC = b"IXA1"
+AI_MAX_IN = 16 * 1024 * 1024
+AI_MAX_OUT = 8 * 1024 * 1024
+AI_BOUNDARY = re.compile(rb"multipart/form-data;[ \t]*boundary=([\"']?)([-+_./:=?(),a-zA-Z0-9]{1,70})\1", re.I)
 CONFIG = Path("/etc/immich-expander.json")
 STATE = Path("/var/lib/immich-expander")
 RUN = Path("/run/immich-expander")
@@ -156,6 +163,14 @@ def guide(mac=False):
 4. V části Offloading > Pravidla kódování přiřaď počítač a ulož pravidla.
    Průběh zobrazíš příkazem {cli} status.
 
+Volitelné AI úlohy
+  Nejdřív spusť Immich Machine Learning pro svou verzi na 127.0.0.1:13003.
+  Pro AI vyžaduje klient balíček cryptography pro Python. Viz README.md.
+  {cli} ai --tasks clip,face,ocr --max-ai 1
+  {cli} ai              Zkontrolovat spojení a uložené volby
+  {cli} ai --tasks off  Vypnout AI a zachovat převody videí
+  clip = chytré vyhledávání, face = detekce obličejů, ocr = čtení textu
+
 Řešení problémů
   Bez spojení    Zkontroluj adresy a port. Ve firewallu povol jen Home
                  Assistant. Neotvírej port do internetu. Po změně adresy,
@@ -186,6 +201,14 @@ Příkazy
    Select this computer > Connection and pairing > Test video.
 4. In Offloading > Encoding rules, add this computer, choose a mode that
    includes computers and save the rules. Check progress with {cli} status.
+
+Optional AI tasks
+  Run a matching Immich Machine Learning service on 127.0.0.1:13003.
+  AI requires the Python cryptography package. See README.md.
+  {cli} ai --tasks clip,face,ocr --max-ai 1
+  {cli} ai              Check the service and saved choices
+  {cli} ai --tasks off  Disable AI while keeping video enabled
+  clip = smart search, face = face detection, ocr = text extraction
 
 Troubleshooting
   No connection    Check the addresses and TCP port. Permit only Home Assistant
@@ -321,6 +344,76 @@ def probe(codec, *, directory=None, prefix=()):
                     "-f", "null", "-"], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True, timeout=20)
 
 
+def ai_settings(cfg):
+    names, limit = cfg.get("ai_tasks", []), cfg.get("max_ai", 1)
+    if (not isinstance(names, list) or not all(n in AI_TASKS for n in names)
+            or len(names) != len(set(names)) or type(limit) is not int or not 1 <= limit <= 8):
+        raise ValueError(tr("Invalid AI settings. Review ai_tasks and max_ai.",
+                            "Neplatné nastavení AI. Zkontroluj ai_tasks a max_ai."))
+    return [i for i, name in enumerate(AI_TASKS, 1) if name in names], limit
+
+
+def ai_crypto():
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from cryptography.exceptions import InvalidTag
+    except (ImportError, OSError):
+        raise RuntimeError(tr("AI requires Python cryptography. Install it in the client's Python environment.",
+                              "Pro AI nainstaluj knihovnu cryptography do prostředí Pythonu, kde klient běží.")) from None
+    return AESGCM, InvalidTag
+
+
+def ai_http(content_type=None, body=None):
+    """No user-controlled URLs, redirects, proxy settings, logs or files."""
+    ping = content_type is None
+    timeout = 2 if ping else 120
+    con = http.client.HTTPConnection("127.0.0.1", 13003, timeout=timeout)
+    try:
+        if ping:
+            con.request("GET", "/ping")
+        else:
+            con.request("POST", "/predict", body=body, headers={"Content-Type": content_type})
+        with con.getresponse() as response:
+            if response.status != 200:
+                return (response.status if response.status in (429, 503) else 502), b""
+            if ping:
+                return (200 if response.read(64).strip() in (b"pong", b'"pong"') else 502), b""
+            data = response.read(AI_MAX_OUT - 1)
+            if (not data or len(data) > AI_MAX_OUT - 2 or response.length
+                    or response.headers.get_content_type() != "application/json"):
+                return 502, b""
+            return 200, data
+    except (http.client.HTTPException, OSError, ValueError):
+        return 503, b""
+    finally:
+        con.close()
+
+
+def ai_command(cfg, args):
+    if args.tasks is not None:
+        cfg["ai_tasks"] = [] if args.tasks == "off" else args.tasks.split(",")
+    if args.max_ai is not None:
+        cfg["max_ai"] = args.max_ai
+    tasks, limit = ai_settings(cfg)
+    if tasks:
+        ai_crypto()
+    if args.tasks is not None or args.max_ai is not None:
+        replace(CONFIG, json.dumps(cfg).encode(), mode=stat.S_IMODE(CONFIG.stat().st_mode) & 0o777)
+    if not tasks:
+        print(tr("AI is disabled on this computer.", "AI je na tomto počítači vypnutá."))
+        return
+    print(tr("Enabled AI tasks", "Povolené úlohy AI"), ", ".join(AI_TASKS[i-1] for i in tasks))
+    print(tr("Concurrent AI limit", "Limit souběžných úloh AI"), limit)
+    if (STATE / "paused").exists():
+        print(tr("Local pause is active. Run resume to accept new jobs.",
+                 "Je zapnutá místní pauza. Příjem úloh povolíš příkazem resume."))
+    if ai_http()[0] != 200:
+        raise RuntimeError(tr("AI settings saved, but Immich Machine Learning is unavailable on 127.0.0.1:13003.",
+                              "Nastavení AI je uložené, služba Immich Machine Learning na 127.0.0.1:13003 není dostupná."))
+    print(tr("Immich Machine Learning is responding.", "Immich Machine Learning odpovídá."))
+
+
+
 class Worker:
     def __init__(self, cfg, secret):
         self.cfg = cfg
@@ -334,6 +427,7 @@ class Worker:
         self.bytes = [0, 0]
         self.rates = [0, 0]
         self.backend = RUN / "encoder.sock"
+        self.ai_active = self.ai_done = self.ai_bytes = 0
 
     def accepting(self):
         return (self.up and self.streams < min(self.remote_limit,self.cfg.get("max_jobs",8))
@@ -342,9 +436,74 @@ class Worker:
     def sign(self, *parts):
         return hmac.digest(self.secret, b"".join(parts), "sha256")
 
-    async def monitor(self, reader, writer):
-        if await reader.readexactly(3) != b"XS1":
+    def ai_config(self):
+        # Read atomically replaced settings on every request. Fail closed for AI only.
+        try:
+            return ai_settings(json.loads(CONFIG.read_text(encoding="utf-8")))
+        except (OSError, ValueError, AttributeError, RecursionError):
+            return [], 1
+
+    async def ai_request(self, data):
+        tasks, limit = self.ai_config()
+        enabled = bool(tasks) and self.up and not (STATE / "paused").exists()
+        if data == b"\0":
+            ready = enabled and (await asyncio.to_thread(ai_http))[0] == 200
+            return 200, json.dumps(dict(ready=ready, tasks=tasks, active=self.ai_active, limit=limit)).encode()
+        if not enabled or data[0] not in tasks:
+            return 403, b""
+        if self.ai_active >= limit:
+            return 429, b""
+        offset = 3 + int.from_bytes(data[1:3], "big")
+        if offset > 128 or len(data) <= offset:
+            return 403, b""
+        content_type = data[3:offset]
+        boundary = AI_BOUNDARY.fullmatch(content_type)
+        if not boundary or not data.startswith(b"--" + boundary[2] + b"\r\n", offset):
+            return 403, b""
+        self.ai_active += 1
+        try:
+            status, body = await asyncio.to_thread(ai_http, content_type.decode("ascii"), memoryview(data)[offset:])
+            if status == 200:
+                self.ai_done += 1
+            return status, body
+        finally:
+            self.ai_active -= 1
+
+    async def ai_connection(self, reader, writer):
+        try:
+            aes, invalid_tag = ai_crypto()
+        except RuntimeError:
             return
+        nonce = secrets.token_bytes(32)
+        writer.write(AI_MAGIC + nonce)
+        await asyncio.wait_for(writer.drain(), 3)
+        size = int.from_bytes(await asyncio.wait_for(reader.readexactly(4), 5), "big")
+        # A separate byte budget bounds memory even before the peer is authenticated.
+        if not 17 <= size <= AI_MAX_IN + 16 or self.ai_bytes + size > 3 * AI_MAX_IN:
+            return
+        self.ai_bytes += size
+        try:
+            cipher = aes(self.sign(b"expander/ai/v1", nonce))
+            payload = await asyncio.wait_for(reader.readexactly(size), 30)
+            try:
+                request = cipher.decrypt(bytes(12), payload, AI_MAGIC)
+            except invalid_tag:
+                return
+            del payload
+            self.last_seen = time.monotonic()
+            status, body = await self.ai_request(request)
+            del request
+            if len(body) > AI_MAX_OUT - 2:
+                status, body = 502, b""
+            response = cipher.encrypt(bytes(11) + b"\x01", struct.pack("!H", status) + body, AI_MAGIC)
+            writer.write(struct.pack("!I", len(response)))
+            writer.write(response)
+            await asyncio.wait_for(writer.drain(), 15)
+        finally:
+            self.ai_bytes -= size
+
+
+    async def monitor(self, reader, writer):
         nonce = secrets.token_bytes(32)
         writer.write(b"IXS1" + nonce)
         await writer.drain()
@@ -414,7 +573,11 @@ class Worker:
             counted = True
             prefix = await asyncio.wait_for(reader.read(1), 2)
             if prefix == b"I":
-                await asyncio.wait_for(self.monitor(reader, writer), 4)
+                magic = prefix + await asyncio.wait_for(reader.readexactly(3), 2)
+                if magic == b"IXS1":
+                    await asyncio.wait_for(self.monitor(reader, writer), 4)
+                elif magic == AI_MAGIC:
+                    await self.ai_connection(reader, writer)
                 return
             if not prefix or not self.accepting():
                 return
@@ -426,7 +589,7 @@ class Worker:
             pipes = [asyncio.create_task(self.copy(reader, backend, 0)),
                      asyncio.create_task(self.copy(upstream, writer, 1))]
             await asyncio.gather(*pipes)
-        except (OSError, EOFError, ValueError, TimeoutError, asyncio.IncompleteReadError):
+        except (OSError, EOFError, ValueError, TimeoutError, asyncio.TimeoutError, asyncio.IncompleteReadError):
             pass
         finally:
             for task in pipes:
@@ -455,6 +618,10 @@ class Worker:
                          tx=self.rates[1], paused=(STATE/"paused").exists(), remote_paused=self.remote_pause,
                          codec=self.cfg["codec"], max_jobs=min(self.remote_limit,self.cfg.get("max_jobs",8)),
                          activity=self.activity if now-self.last_activity<18 else {})
+            tasks, limit = self.ai_config()
+            if tasks or self.ai_active or self.ai_done:
+                value["ai"] = dict(tasks=[AI_TASKS[t-1] for t in tasks], limit=limit,
+                                   active=self.ai_active, completed=self.ai_done)
             replace(RUN / "status.json", json.dumps(value).encode())
             await asyncio.sleep(1)
 
@@ -522,6 +689,10 @@ def print_status(value):
           f"{tr('remote pause', 'vzdálená pauza')} {yes(value['remote_paused'])}")
     print(f"{tr('Receive', 'Příjem')} {number(value['rx']/1024, 1)} KiB/s | "
           f"{tr('send', 'odesílání')} {number(value['tx']/1024, 1)} KiB/s")
+    if "ai" in value:
+        ai = value["ai"]
+        print(f"AI {', '.join(ai['tasks']) or '—'} | {tr('active', 'aktivní')} {ai['active']} / {ai['limit']} | "
+              f"{tr('completed', 'dokončeno')} {ai['completed']}")
     activity = value["activity"]
     videos = activity.get("videos", [])
     if not videos:
@@ -551,12 +722,18 @@ def main(*, mac=False):
     cli = Parser(description=tr(__doc__, "Konzolový klient Immich Expanderu pro Linux a macOS."))
     add_language(cli)
     cli.add_argument("command", nargs="?", default="help",
-                     choices=["help","guide","serve","status","pair","pause","resume","check","skip"],
+                     choices=["help","guide","serve","status","pair","pause","resume","check","skip","ai"],
                      help=tr("Use help for installation and troubleshooting. Only pair prints the private code.",
                              "Příkaz help popisuje instalaci a řešení problémů. Jen pair zobrazí soukromý kód."))
     cli.add_argument("--id", help=tr("Transfer ID shown by status", "ID přenosu z příkazu status"))
     cli.add_argument("--json", action="store_true", help=tr("Print machine-readable status", "Vypsat stav ve formátu JSON"))
+    cli.add_argument("--tasks", metavar="clip,face,ocr|off",
+                     help=tr("Comma-separated AI tasks or off", "Úlohy AI oddělené čárkou, nebo off pro vypnutí"))
+    cli.add_argument("--max-ai", type=int, choices=range(1, 9), metavar="1–8",
+                     help=tr("Maximum concurrent AI tasks", "Nejvyšší počet souběžných úloh AI"))
     args = cli.parse_args(argv)
+    if args.command != "ai" and (args.tasks is not None or args.max_ai is not None):
+        cli.error(tr("Use --tasks and --max-ai only with ai.", "Volby --tasks a --max-ai patří k příkazu ai."))
     if args.json and args.command != "status" or args.id is not None and args.command != "skip":
         cli.error(tr("Use --json only with status and --id only with skip.",
                      "Volbu --json použij jen s příkazem status a --id jen s příkazem skip."))
@@ -567,6 +744,8 @@ def main(*, mac=False):
     cfg = settings()
     if args.command == "serve":
         asyncio.run(Worker(cfg, key()).serve())
+    elif args.command == "ai":
+        ai_command(cfg, args)
     elif args.command == "pair":
         secret = key(create=False).decode("ascii")
         if sys.stdout.isatty():

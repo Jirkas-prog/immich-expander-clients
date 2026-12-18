@@ -33,6 +33,7 @@ pub struct Status {
     pub ready: bool,
     pub admission: Option<(bool, bool, usize)>,
     pub traffic: Sample,
+    pub ai: crate::ai::Snapshot,
     pub trial_left: u64,
     pub error: Option<String>,
 }
@@ -52,6 +53,7 @@ impl Default for Status {
             ready: false,
             admission: None,
             traffic: Sample::default(),
+            ai: crate::ai::Snapshot::default(),
             trial_left: 0,
             error: None,
         }
@@ -98,6 +100,7 @@ fn run(
     state: Arc<Mutex<Status>>,
 ) {
     let mut endpoint: Option<Endpoint> = None;
+    let ai = Arc::<crate::ai::Service>::default();
     let mut backend: Option<Backend> = None;
     let scan = || {
         let dir = dir.clone();
@@ -182,7 +185,7 @@ fn run(
                 }
                 if let Some(allowed) = allowed {
                     if endpoint.is_none() {
-                        match Endpoint::start(allowed, key) {
+                        match Endpoint::start(allowed, key, ai.clone()) {
                             Ok(e) => endpoint = Some(e),
                             Err(e) => status.error = Some(e.to_string()),
                         }
@@ -257,6 +260,13 @@ fn run(
                 status.error = Some(e.to_string());
             }
         }
+        status.ai = ai.configure(
+            cfg.ai,
+            status.listener.is_some()
+                && status.mode == Mode::Ready
+                && !cfg.drain
+                && !status.waiting,
+        );
         *state.lock().unwrap() = status;
         match rx.recv_timeout(if pending.is_some() {
             Duration::from_millis(450)

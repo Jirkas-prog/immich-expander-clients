@@ -2,7 +2,7 @@
 
 [All desktop apps](https://github.com/Jirkas-prog/Jirkas-prog/blob/main/desktop.md) · [Author](https://github.com/Jirkas-prog)
 
-Use a Windows, Linux or macOS computer to encode videos for Immich. Install the [Immich Expander app](https://github.com/Jirkas-prog/home-assistant-addons/tree/main/video_tunnel) in Home Assistant and a client on each computer that will encode videos.
+Use your computer to encode videos for Immich. You can also [offload smart search, face detection and OCR](#optional-ai-offloading) to trusted computers. Install the [Immich Expander app](https://github.com/Jirkas-prog/home-assistant-addons/tree/main/video_tunnel) in Home Assistant and a client on each computer.
 
 ## Choose a computer
 
@@ -36,11 +36,59 @@ Check the download against `SHA256SUMS`. Extract ZIP files into a new folder. Li
 
 If the computer connects but receives no work, check both pause controls, its job limit and the queue in Immich. Open **Help** on Windows or use the terminal client's `help` command for offline troubleshooting.
 
+## Optional AI offloading
+
+Requires **desktop client 0.11.0** and **Immich Expander 0.21.0** or later. AI starts off. Video encoding works without Docker or a machine learning service.
+
+Only assign computers you trust with **image previews and search text**. The app and client authenticate and encrypt AI requests and replies using AES-GCM (`IXA1`) on the existing pairing port. Restrict that port to Home Assistant. The client calls Immich Machine Learning over local HTTP. Keep the service off the LAN and the public internet.
+
+### 1. Start the local service
+
+On each participating computer, use Docker with Linux containers. **Match the image version to your Immich server**, including after upgrades. The examples below use Immich 3.2.2. Run just one command per computer.
+
+For CPU processing on Windows, Linux or macOS, run this in PowerShell or a terminal.
+
+```sh
+docker run -d --name immich-expander-ml --restart unless-stopped -p 127.0.0.1:13003:3003 -v immich-expander-models:/cache ghcr.io/immich-app/immich-machine-learning:v3.2.2
+```
+
+For NVIDIA acceleration on a Windows or Linux computer with GPU support in Docker, use the CUDA image.
+
+```sh
+docker run -d --name immich-expander-ml --restart unless-stopped --gpus all -p 127.0.0.1:13003:3003 -v immich-expander-models:/cache ghcr.io/immich-app/immich-machine-learning:v3.2.2-cuda
+```
+
+On that computer, open `http://127.0.0.1:13003/ping` and check for `pong`. If the service is unavailable, check `docker logs immich-expander-ml` and the port mapping. The first request can take longer while the service downloads and loads models. The named volume keeps downloaded models across container upgrades.
+
+### 2. Choose tasks on the computer
+
+Pair the computer first. Allow only the tasks you need. The shared AI limit is **1 to 8** concurrent requests across all three tasks on this computer. Start with one. AI and video slots are independent. Leave enough memory for both.
+
+| Client | Enable smart search (`clip`), face detection (`face`) and text recognition (`ocr`) |
+| --- | --- |
+| Windows | Open **AI offloading**, enable the task switches and set **Shared AI limit** to 1. |
+| Linux | Install Python's `cryptography` package for the service interpreter, then run `sudo immich-expander ai --tasks clip,face,ocr --max-ai 1`. |
+| macOS | Install `cryptography` in the same Python environment as the worker, then run `python3 expander_macos.py ai --tasks clip,face,ocr --max-ai 1`. |
+
+For one task, use its switch or pass just its name, for example `--tasks ocr`. See the [Linux](linux/README.md) and [macOS](macos/README.md) guides for dependency and service checks.
+
+### 3. Route requests from Home Assistant
+
+1. Open **Immich Expander → Offloading → AI tasks → Task settings**. Assign computers in priority order to the parallel or backup group. Set a limit for this task on each computer. Save the rules and turn on the task. Repeat for each task you want to offload.
+2. In **Encoding rules**, connect a dedicated Immich API key with exactly `adminConfig.read` and `adminConfig.update`. Allow changes to Immich. Keep the key in the Home Assistant app.
+3. Return to **AI tasks**, select **Connect Immich** and confirm the change to the machine learning URLs. Run a smart search or start a matching job in Immich. Check the active and completed requests on the task card.
+
+Keep the original Immich Machine Learning service running. It handles tasks you leave off and takes over when no assigned computer is available. Face grouping stays on the server.
+
+### Stop or undo AI offloading
+
+Disable the task switches on Windows or run `sudo immich-expander ai --tasks off` on Linux or `python3 expander_macos.py ai --tasks off` on macOS. Wait for active requests to finish before running `docker stop immich-expander-ml`. To restart the container, use `docker start immich-expander-ml`. To return all AI work to Immich, select **Restore original URLs** in **AI tasks** before removing the Home Assistant app or revoking its key.
+
 ## Update, restore or remove
 
 Pause new work and wait for active transfers to finish. Keep the previous verified package and a private backup of the settings and pairing data. Quit the Windows client from the tray and rerun Setup under the same account. On Linux rerun the installer, then resume the service's work with `sudo immich-expander resume`. On macOS stop the worker with Control+C and run `serve` from the new folder. Check the connection and a sample video before assigning work again.
 
-To roll back, repeat these steps with the previous package. To retire a computer, remove it from the encoding rules and unpair it first. Follow the [Windows](windows/README.md), [Linux](linux/README.md) or [macOS](macos/README.md) guide to stop it and decide whether to retain local settings.
+To roll back, repeat these steps with the previous package. To retire a computer, remove it from the AI and video rules and unpair it first. Follow the [Windows](windows/README.md), [Linux](linux/README.md) or [macOS](macos/README.md) guide to stop it and decide whether to retain local settings.
 
 ## Network and terms of use
 
@@ -61,6 +109,7 @@ cargo build --locked --release --manifest-path windows/Cargo.toml
 ```
 
 ```sh
+python3 -m pip install cryptography
 python3 -m unittest discover -s linux -v
 python3 -m unittest discover -s macos -v
 ```

@@ -35,6 +35,14 @@ Existing Video Tunnel installations keep their DPAPI-protected pairing credentia
 
 The installer places two executables beside the tunnel server. The local `ffmpeg.exe` wrapper reads the saved device selection for each new conversion and passes the translated arguments to the bundled `ffmpeg-real.exe`. Keep both files together and use the installer for updates.
 
+## AI offloading
+
+The optional **AI offloading** page has separate switches for smart search, face detection and OCR. All three are off initially, including after an upgrade. Pair the PC first. Install the [official Immich machine learning service](https://docs.immich.app/guides/remote-machine-learning/) separately, matching the server version. In its Docker Compose file publish only `127.0.0.1:13003:3003`. Keep that service private. The desktop client checks its health automatically and forwards approved requests to it over loopback.
+
+Enable the desired tasks here and assign them to this PC in the Home Assistant app. The shared AI limit is separate from the video limit. Start at one and raise it after checking available memory. Turning a task off stops new requests and lets admitted work finish. Network, idle and pause settings apply to new requests. FFmpeg resource limits do not apply to the AI container. The local charts and counts reset on exit.
+
+The paired add-on sends encrypted previews or search text over the existing companion port. The client does not store those requests on disk. Keep the paired PC and its local service trusted. Disable all three switches to stop accepting new AI requests without changing video settings or pairing.
+
 ## Settings
 
 ### Hardware

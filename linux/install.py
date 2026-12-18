@@ -177,7 +177,8 @@ def install():
     status = RUN / "status.json"
     if status.exists():
         current = json.loads(status.read_text())
-        if time.time() - current["timestamp"] < 10 and (current["streams"] or current["jobs"]):
+        if time.time() - current["timestamp"] < 10 and (
+                current["streams"] or current["jobs"] or current.get("ai", {}).get("active")):
             raise RuntimeError(tr("Active transfers. Run sudo immich-expander pause and retry when idle.",
                                   "Probíhají přenosy. Spusť sudo immich-expander pause a po dokončení zkus instalaci znovu."))
     target = ROOT / "encoder"
@@ -190,7 +191,8 @@ def install():
             link.symlink_to(release)
             os.replace(link, target)
     CLI.parent.mkdir(parents=True, exist_ok=True)
-    replace(CLI, (SOURCE/"expander.py").read_bytes(), mode=0o755)
+    # Normalize line endings for the executable shebang even in a Windows checkout.
+    replace(CLI, (SOURCE / "expander.py").read_text(encoding="utf-8").encode(), mode=0o755)
     template = (SOURCE / "immich-expander.service").read_text(encoding="utf-8")
     unit_text = template.replace("DevicePolicy=closed", "\n".join(["DevicePolicy=closed", *access]))
     replace(UNIT, unit_text.encode(), mode=0o644)

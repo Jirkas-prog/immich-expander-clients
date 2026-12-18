@@ -124,7 +124,7 @@ pub struct Endpoint {
     listener: Option<thread::JoinHandle<()>>,
 }
 impl Endpoint {
-    pub fn start(route: Route, key: &str) -> io::Result<Self> {
+    pub fn start(route: Route, key: &str, ai: Arc<crate::ai::Service>) -> io::Result<Self> {
         let public = TcpListener::bind((route.address, route.port))?;
         public.set_nonblocking(true)?;
         let gate = Arc::new(Mutex::new(Gate {
@@ -158,8 +158,9 @@ impl Endpoint {
                 let (slots, gate, meter, key) =
                     (in_use.clone(), access.clone(), stats.clone(), key.clone());
                 slots.fetch_add(1, Ordering::Relaxed);
+                let ai = ai.clone();
                 thread::spawn(move || {
-                    let _ = serve(client, &gate, &meter, &key);
+                    let _ = serve(client, &gate, &meter, &key, &ai);
                     slots.fetch_sub(1, Ordering::Relaxed);
                 });
             }
@@ -200,16 +201,34 @@ impl Endpoint {
         }
     }
 }
-fn serve(client: TcpStream, gate: &Mutex<Gate>, meter: &Meter, key: &str) -> io::Result<()> {
+fn serve(
+    client: TcpStream,
+    gate: &Mutex<Gate>,
+    meter: &Meter,
+    key: &str,
+    ai: &crate::ai::Service,
+) -> io::Result<()> {
     client.set_nonblocking(false)?;
     client.set_nodelay(true)?;
     // Keep silent sockets bounded. The listener also caps the number of handshakes.
     client.set_read_timeout(Some(Duration::from_secs(3)))?;
-    // Both protocols are client-first. Peek preserves every byte of the FFmpeg Hello.
+    // Only the two companion protocols consume their preamble here. FFmpeg keeps its Hello.
     let mut prefix = [0; 1];
     match client.peek(&mut prefix) {
         Ok(0) => return Ok(()),
         Ok(_) if prefix[0] == MAGIC[0] => {
+            let mut magic = [0; 4];
+            crate::telemetry::read_by(
+                &client,
+                &mut magic,
+                Instant::now() + Duration::from_secs(3),
+            )?;
+            if &magic == crate::ai::MAGIC {
+                return ai.serve(&client, key.as_bytes(), || !gate.lock().unwrap().stopped);
+            }
+            if &magic != MAGIC {
+                return Err(io::Error::other("Unknown companion request"));
+            }
             let ready = gate.lock().unwrap().accepts_job();
             return meter.respond(&client, key.as_bytes(), ready, |drain| {
                 let mut g = gate.lock().unwrap();
@@ -356,7 +375,7 @@ mod tests {
             0
         );
         let key = STANDARD.encode(bytes);
-        let mut endpoint = Endpoint::start(route, &key).unwrap();
+        let mut endpoint = Endpoint::start(route, &key, Arc::default()).unwrap();
         let mut server = Backend::start(Path::new(&dir), &key, endpoint.meter.clone()).unwrap();
         let hold_seconds = std::env::var("EXPANDER_PAUSE_TEST_SECONDS")
             .ok()
