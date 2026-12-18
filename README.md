@@ -1,6 +1,6 @@
 # Immich Expander clients
 
-**English** · [Čeština](README.cs.md) · [All desktop apps](https://github.com/Jirkas-prog/Jirkas-prog/blob/main/desktop.md) · [Author](https://github.com/Jirkas-prog)
+[All desktop apps](https://github.com/Jirkas-prog/Jirkas-prog/blob/main/desktop.md) · [Author](https://github.com/Jirkas-prog)
 
 Use a Windows, Linux or macOS computer to encode videos for Immich. Install the [Immich Expander app](https://github.com/Jirkas-prog/home-assistant-addons/tree/main/video_tunnel) in Home Assistant and a client on each computer that will encode videos.
 

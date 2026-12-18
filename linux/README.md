@@ -1,6 +1,6 @@
 # Immich Expander for Linux
 
-[Current downloads](https://github.com/Jirkas-prog/immich-expander-clients#readme) · [Český návod](https://github.com/Jirkas-prog/immich-expander-clients/blob/main/README.cs.md) · [Home Assistant app](https://github.com/Jirkas-prog/home-assistant-addons/tree/main/video_tunnel) · [Releases](https://github.com/Jirkas-prog/immich-expander-clients/releases)
+[Current downloads](https://github.com/Jirkas-prog/immich-expander-clients#readme) · [Home Assistant app](https://github.com/Jirkas-prog/home-assistant-addons/tree/main/video_tunnel) · [Releases](https://github.com/Jirkas-prog/immich-expander-clients/releases)
 
 This terminal client runs on **Linux x86-64 or ARM64**, with systemd, Python 3.10+ and Immich Expander 0.9.0+ on Home Assistant. A CPU is enough. On first installation the installer tests five frames with NVIDIA NVENC, then VA-API and finally software x264. It saves the first working H.264 encoder. Each service start checks the selected encoder again.
 

@@ -1,59 +1,70 @@
-# Immich Expander pro počítače
+# Immich Expander clients
 
-[English](README.md) · **Čeština** · [Aplikace pro počítače](https://github.com/Jirkas-prog/Jirkas-prog/blob/main/desktop.cs.md) · [Autor](https://github.com/Jirkas-prog)
+[All desktop apps](https://github.com/Jirkas-prog/Jirkas-prog/blob/main/desktop.md) · [Author](https://github.com/Jirkas-prog)
 
-Videa z Immichu může převádět počítač s Windows, Linuxem nebo macOS. V Home Assistantu nainstalujte [doplněk Immich Expander](https://github.com/Jirkas-prog/home-assistant-addons/tree/main/video_tunnel). Na každý počítač, který má pomáhat, nainstalujte odpovídajícího klienta.
+Use a Windows, Linux or macOS computer to encode videos for Immich. Install the [Immich Expander app](https://github.com/Jirkas-prog/home-assistant-addons/tree/main/video_tunnel) in Home Assistant and a client on each computer that will encode videos.
 
-## Stažení
+## Choose a computer
 
-<table><tr><td width="33%" align="center"><a href="#windows"><img src="store/immich-windows/preview.jpg" alt="Nastavení klienta pro Windows" width="100%"><br><b>Windows</b></a></td>
-<td width="33%" align="center"><a href="#linux"><img src="store/immich-linux/preview.jpg" alt="Stav převodu v terminálu Linuxu" width="100%"><br><b>Linux</b></a></td>
-<td width="33%" align="center"><a href="#macos"><img src="store/immich-macos/preview.jpg" alt="Stav převodu v terminálu macOS" width="100%"><br><b>macOS</b></a></td></tr></table>
+<table><tr><td width="33%" align="center"><a href="windows/README.md"><img src="store/immich-windows/preview.jpg" alt="Windows client settings" width="100%"><br><b>Windows</b></a></td>
+<td width="33%" align="center"><a href="linux/README.md"><img src="store/immich-linux/preview.jpg" alt="Linux terminal status" width="100%"><br><b>Linux</b></a></td>
+<td width="33%" align="center"><a href="macos/README.md"><img src="store/immich-macos/preview.jpg" alt="macOS terminal status" width="100%"><br><b>macOS</b></a></td></tr></table>
 
-*Kliknutím na systém přejdete k návodu. [Snímky obrazovky obsahují ukázková data.](docs/previews.md)*
+*Select a system for the setup guide. [Screenshots use sample data.](docs/previews.md)*
 
-| Systém | Kódování | Stažení 0.10.1 |
-| --- | --- | --- |
-| Windows 10 nebo 11 x64 | NVIDIA NVENC, Intel Quick Sync, AMD AMF nebo procesor | [Instalátor EXE](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-Windows-x64-Setup.exe) · [ZIP](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-Windows-x64.zip) |
-| Linux x86-64 nebo ARM64 se systemd | NVIDIA NVENC, VA-API nebo procesor | [ZIP pro Linux](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-Linux.zip) |
-| macOS na Intelu nebo Apple Silicon | Procesor s libx264 | [ZIP pro macOS](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-macOS.zip) |
+| Platform | Encoder | Download 0.10.1 | Setup |
+| --- | --- | --- | --- |
+| Windows 10/11 x64 | NVIDIA NVENC, Intel Quick Sync, AMD AMF or CPU | [Setup.exe](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-Windows-x64-Setup.exe) · [ZIP](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-Windows-x64.zip) | [Windows guide](windows/README.md) |
+| Linux x86-64 or ARM64 | NVIDIA NVENC, VA-API or CPU | [Linux ZIP](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-Linux.zip) | [Linux guide](linux/README.md) |
+| macOS on Intel or Apple Silicon | CPU with libx264 | [macOS ZIP](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-macOS.zip) | [macOS guide](macos/README.md) |
 
-[Kontrolní součty SHA-256](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/SHA256SUMS) · [Vydání 0.10.1](https://github.com/Jirkas-prog/immich-expander-clients/releases/tag/immich-expander-desktop-v0.10.1) · [Všechna vydání](https://github.com/Jirkas-prog/immich-expander-clients/releases)
+[SHA-256 checksums](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/SHA256SUMS) · [Release 0.10.1](https://github.com/Jirkas-prog/immich-expander-clients/releases/tag/immich-expander-desktop-v0.10.1) · [Newer releases](https://github.com/Jirkas-prog/immich-expander-clients/releases)
 
-## Instalace a výběr jazyka
+## Install and choose a language
 
-Porovnejte kontrolní součet staženého souboru se seznamem `SHA256SUMS`. Archiv ZIP rozbalte do nové složky. Pro Linux a macOS potřebujete Python 3.10 nebo novější. Od verze 0.10.1 se terminálový klient řídí jazykem prostředí, dokud si neuložíte volbu pomocí `--lang cs` nebo `--lang en`.
+Check the download against `SHA256SUMS`. Extract ZIP files into a new folder. Linux and macOS require Python 3.10 or later. Their terminal language follows the environment until you save a choice with `--lang cs` or `--lang en` in version 0.10.1 or later.
 
-### Windows
+- **Windows** — Run Setup as the Windows user who will encode videos. Choose English or Czech and follow the hardware and network checks. Change the language in **Settings → General**. The ZIP includes a PowerShell installer.
+- **Linux** — On a systemd host, open a terminal in the extracted folder. Read `python3 install.py --guide`, then run `sudo python3 install.py --lang en`. After installation use `sudo immich-expander help --lang cs` to switch to Czech.
+- **macOS** — Run `python3 expander_macos.py setup --lang en` as your regular user. Start `python3 expander_macos.py serve` and leave that terminal open. Run `python3 expander_macos.py help --lang cs` in another terminal for Czech.
 
-Spusťte instalátor pod účtem, který bude videa převádět. Vyberte češtinu nebo angličtinu a projděte kontrolou hardwaru a sítě. Jazyk později změníte v **Nastavení → Obecné**. Archiv ZIP obsahuje instalační skript pro PowerShell. [Podrobný návod pro Windows v angličtině](windows/README.md)
+## Pair and verify
 
-### Linux
+1. Follow the platform guide to install the client. Keep its pairing code private.
+2. In **Immich Expander → Offloading → Devices and pairing → Pair computer**, name the computer and enter the code.
+3. Run **Test connection** and **Test video**. Assign the computer under **Offloading → Encoding rules** and save its priority.
 
-V rozbalené složce spusťte `python3 install.py --guide` pro nápovědu a potom `sudo python3 install.py --lang cs` pro instalaci. Zadejte místní adresu IPv4 Home Assistantu. Služba se spustí automaticky. Stav ověříte příkazem `sudo immich-expander status`. Příkaz `sudo immich-expander help --lang en` přepne klienta do angličtiny. [Podrobný návod pro Linux v angličtině](linux/README.md)
+If the computer connects but receives no work, check both pause controls, its job limit and the queue in Immich. Open **Help** on Windows or use the terminal client's `help` command for offline troubleshooting.
 
-### macOS
+## Update, restore or remove
 
-V rozbalené složce spusťte pod běžným účtem `python3 expander_macos.py setup --lang cs`. Potom spusťte `python3 expander_macos.py serve` a nechte terminál otevřený. Ve druhém okně zobrazíte stav příkazem `python3 expander_macos.py status`. Do angličtiny přepnete příkazem `python3 expander_macos.py help --lang en`. [Podrobný návod pro macOS v angličtině](macos/README.md)
+Pause new work and wait for active transfers to finish. Keep the previous verified package and a private backup of the settings and pairing data. Quit the Windows client from the tray and rerun Setup under the same account. On Linux rerun the installer, then resume the service's work with `sudo immich-expander resume`. On macOS stop the worker with Control+C and run `serve` from the new folder. Check the connection and a sample video before assigning work again.
 
-## Párování a první video
+To roll back, repeat these steps with the previous package. To retire a computer, remove it from the encoding rules and unpair it first. Follow the [Windows](windows/README.md), [Linux](linux/README.md) or [macOS](macos/README.md) guide to stop it and decide whether to retain local settings.
 
-1. Zkopírujte soukromý párovací kód z průvodce na počítači. Každý počítač má vlastní kód.
-2. V Home Assistantu otevřete **Immich Expander → Offloading → Zařízení a párování**. Zvolte párování počítače, vyplňte název a vložte kód.
-3. Ověřte spojení a zkuste zkušební video. V části **Offloading → Pravidla kódování** zapojte počítač a uložte jeho prioritu.
+## Network and terms of use
 
-Když je počítač připojený a nic nedělá, ověřte pozastavení na obou stranách, limit počítače a frontu v Immichu. Ve Windows otevřete **Nápovědu**, v terminálu použijte příkaz `help`. Nápověda funguje i bez připojení.
+Use the client only for media you have permission to process. Paired computers receive the input stream and can see file names and paths. Keep the code private and restrict the encoder port to Home Assistant on a trusted network. Never forward the port from the public internet.
 
-## Aktualizace, návrat a odebrání
+The encoder uses [ffmpeg-over-ip 7.0.0](https://github.com/steelbrain/ffmpeg-over-ip/releases/tag/v7.0.0) and FFmpeg. Keep the license notices supplied with those components. The repository does not grant a separate open-source license for the client code.
 
-Pozastavte příjem nových úloh a počkejte, až přenosy doběhnou. Uschovejte předchozí ověřený balíček a bezpečně zálohujte nastavení i párovací údaje. Ve Windows ukončete klienta přes ikonu u hodin a spusťte instalátor pod stejným účtem. V Linuxu znovu spusťte instalátor a obnovte práci příkazem `sudo immich-expander resume`. Na Macu zastavte klienta pomocí Control+C a spusťte `serve` z nové složky. Zkontrolujte spojení a otestujte převod.
+[Changes by version](CHANGELOG.md) · [Project catalog](https://github.com/Jirkas-prog/Jirkas-prog/blob/main/catalog.md)
 
-Pro návrat použijte stejný postup s původním balíčkem. Při trvalém odebrání nejprve počítač vyřaďte z pravidel a zrušte párování. Ve Windows vypněte automatické spouštění, ukončete klienta a odeberte zástupce i instalační složku. V Linuxu zastavte službu příkazem `sudo systemctl disable --now immich-expander.service`. Na Macu po zastavení odeberte rozbalenou složku. Soukromá nastavení odstraňte jen tehdy, když už nebudete obnovovat párování. Umístění najdete v návodech pro jednotlivé systémy.
+## Development
 
-## Síť a podmínky používání
+Run these checks from this repository's root. The Windows build needs Rust MSVC and Visual Studio C++ Build Tools. Python tests require Python 3.10 or later.
 
-Převádějte pouze média, k jejichž zpracování máte oprávnění. Spárované počítače dostávají vstupní data videa a mohou vidět názvy a cesty souborů. Párovací kód uchovávejte v soukromí. Port kodéru povolte pouze pro Home Assistant v důvěryhodné síti. Nevystavujte ho do internetu.
+```powershell
+cargo test --locked --release --manifest-path windows/Cargo.toml
+cargo test --locked --release --manifest-path windows/Cargo.toml receive_activity_from_paired_addon -- --ignored
+cargo build --locked --release --manifest-path windows/Cargo.toml
+```
 
-Kodér používá [ffmpeg-over-ip 7.0.0](https://github.com/steelbrain/ffmpeg-over-ip/releases/tag/v7.0.0) a FFmpeg. Zachovejte přiložené licenční informace těchto součástí. Repozitář neuděluje samostatnou otevřenou licenci ke kódu klientů.
+```sh
+python3 -m unittest discover -s linux -v
+python3 -m unittest discover -s macos -v
+```
 
-[Přehled změn](CHANGELOG.md) · [Sestavení a testy](README.md#development) · [Katalog projektů](https://github.com/Jirkas-prog/Jirkas-prog/blob/main/catalog.cs.md)
+The Linux and Windows protocol tests use a local reference copy of the app's polling code in [tests/reference](tests/reference/monitor.py). Refresh it when the wire protocol changes. The macOS client shares [expander.py](linux/expander.py) with Linux. The macOS ZIP includes this file alongside its launcher.
+
+The [desktop workflow](.github/workflows/immich-expander-desktop.yml) tests the clients and publishes platform packages when `windows/RELEASE` changes on `main`. Keep the version in the Cargo manifest and lockfile in sync. The original 0.9.3 is excluded from publication. After a new release, verify its assets before updating the pinned download links here and in the Home Assistant app.

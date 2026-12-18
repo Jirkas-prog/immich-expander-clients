@@ -4,4 +4,4 @@ The Windows preview shows the client's own Settings view rendered with a synthet
 
 The three Store icons use the project's existing Immich Expander artwork. No customer files, live network addresses or pairing credentials are included.
 
-[English guide](../README.md) · [Český návod](../README.cs.md)
+[Installation guide](../README.md)
