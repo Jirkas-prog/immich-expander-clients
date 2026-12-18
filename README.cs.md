@@ -12,13 +12,13 @@ Use your computer to encode videos for Immich. You can also [offload smart searc
 
 *Select a system for the setup guide. [Screenshots use sample data.](docs/previews.md)*
 
-| Platform | Encoder | Download 0.10.1 | Setup |
+| Platform | Encoder | Download 0.11.0 | Setup |
 | --- | --- | --- | --- |
-| Windows 10/11 x64 | NVIDIA NVENC, Intel Quick Sync, AMD AMF or CPU | [Setup.exe](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-Windows-x64-Setup.exe) · [ZIP](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-Windows-x64.zip) | [Windows guide](windows/README.md) |
-| Linux x86-64 or ARM64 | NVIDIA NVENC, VA-API or CPU | [Linux ZIP](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-Linux.zip) | [Linux guide](linux/README.md) |
-| macOS on Intel or Apple Silicon | CPU with libx264 | [macOS ZIP](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/Immich-Expander-0.10.1-macOS.zip) | [macOS guide](macos/README.md) |
+| Windows 10/11 x64 | NVIDIA NVENC, Intel Quick Sync, AMD AMF or CPU | [Setup.exe](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.11.0/Immich-Expander-0.11.0-Windows-x64-Setup.exe) · [ZIP](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.11.0/Immich-Expander-0.11.0-Windows-x64.zip) | [Windows guide](windows/README.md) |
+| Linux x86-64 or ARM64 | NVIDIA NVENC, VA-API or CPU | [Linux ZIP](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.11.0/Immich-Expander-0.11.0-Linux.zip) | [Linux guide](linux/README.md) |
+| macOS on Intel or Apple Silicon | CPU with libx264 | [macOS ZIP](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.11.0/Immich-Expander-0.11.0-macOS.zip) | [macOS guide](macos/README.md) |
 
-[SHA-256 checksums](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.10.1/SHA256SUMS) · [Release 0.10.1](https://github.com/Jirkas-prog/immich-expander-clients/releases/tag/immich-expander-desktop-v0.10.1) · [Newer releases](https://github.com/Jirkas-prog/immich-expander-clients/releases)
+[SHA-256 checksums](https://github.com/Jirkas-prog/immich-expander-clients/releases/download/immich-expander-desktop-v0.11.0/SHA256SUMS) · [Release 0.11.0](https://github.com/Jirkas-prog/immich-expander-clients/releases/tag/immich-expander-desktop-v0.11.0) · [Newer releases](https://github.com/Jirkas-prog/immich-expander-clients/releases)
 
 ## Install and choose a language
 
